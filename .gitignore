@@ -1,0 +1,32 @@
+# Frontend dependencies and generated output
+web/node_modules/
+web/dist/
+web/.vinext/
+web/.wrangler/
+web/.next/
+web/out/
+web/outputs/
+web/work/
+web/coverage/
+web/.env*
+web/next-env.d.ts
+
+# Generated Analysis Services metadata
+web/public/data/models.json
+web/public/data/models/
+
+# Extractor build output
+extractor/bin/
+extractor/obj/
+
+# Local IDE and OS files
+.vs/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+*.tmp
+

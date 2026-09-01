@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://analysis-dictionary.local/schema/v2.json",
+  "title": "Analysis Dictionary snapshot file v2",
+  "oneOf": [
+    { "$ref": "#/$defs/manifest" },
+    { "$ref": "#/$defs/graph" },
+    { "$ref": "#/$defs/search" },
+    { "$ref": "#/$defs/tableDetail" },
+    { "$ref": "#/$defs/dax" }
+  ],
+  "$defs": {
+    "manifest": { "type": "object", "required": ["schemaVersion", "capturedAt", "models"], "properties": { "schemaVersion": { "const": 2 }, "models": { "type": "array" } } },
+    "graph": { "type": "object", "required": ["schemaVersion", "id", "name", "capturedAt", "tables", "relationships"], "properties": { "schemaVersion": { "const": 2 }, "tables": { "type": "array", "items": { "type": "object", "required": ["id", "name", "kind", "hidden", "x", "y", "z", "detailPath"] } }, "relationships": { "type": "array" } } },
+    "search": { "type": "object", "required": ["schemaVersion", "entries"], "properties": { "schemaVersion": { "const": 2 }, "entries": { "type": "array", "items": { "type": "object", "required": ["type", "name", "normalizedName", "tableId", "tableName", "hidden"] } } } },
+    "tableDetail": { "type": "object", "required": ["schemaVersion", "id", "name", "rowCount", "latestProcessedAt", "source", "columns", "measures", "partitions"], "properties": { "schemaVersion": { "const": 2 } } },
+    "dax": { "type": "object", "required": ["schemaVersion", "tableId", "expressions"], "properties": { "schemaVersion": { "const": 2 }, "expressions": { "type": "object", "additionalProperties": { "type": "string" } } } }
+  }
+}

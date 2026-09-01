@@ -1,0 +1,32 @@
+import type { ModelSnapshot, SearchEntry, TableDetail, TableKind } from '@/lib/model-types';
+
+export type ModelOption = { id: string; name: string; graphPath: string; searchPath: string; tableCount: number; relationshipCount: number; source: 'extracted' | 'sample' };
+type Manifest = { schemaVersion: number; models: ModelOption[] };
+type RawGraph = { schemaVersion: number; id: string; name: string; capturedAt: string; tables: Array<{ id: string; name: string; kind: TableKind; hidden: boolean; x: number; y: number; z: number; detailPath: string }>; relationships: Array<{ sourceTableId: string; targetTableId: string }> };
+type RawDetail = { schemaVersion: number; id: string; name: string; rowCount: number | null; latestProcessedAt: string | null; source: { objectName: string | null; kind: string | null } | null; columns: TableDetail['columns']; measures: TableDetail['measures']; partitions: Array<{ name: string; rowCount: number | null; processedAt: string | null }> };
+
+const getJson = async <T>(path: string, signal?: AbortSignal): Promise<T> => {
+  const response = await fetch(`/data/${path.replace(/^\/+/, '')}`, { cache: 'no-store', signal });
+  if (!response.ok) throw new Error(`Snapshot request failed (${response.status})`);
+  return response.json() as Promise<T>;
+};
+
+export const loadModelOptions = async (signal?: AbortSignal) => {
+  const manifest = await getJson<Manifest>('models.json', signal);
+  if (manifest.schemaVersion !== 2) throw new Error('Run the version 2 extractor');
+  return manifest.models.map(model => ({ ...model, source: 'extracted' as const }));
+};
+
+export const loadGraph = async (option: ModelOption, signal?: AbortSignal): Promise<ModelSnapshot> => {
+  const raw = await getJson<RawGraph>(option.graphPath, signal);
+  return { id: raw.id, name: raw.name, capturedAt: raw.capturedAt, searchPath: option.searchPath, tables: raw.tables, links: raw.relationships.map(link => ({ source: link.sourceTableId, target: link.targetTableId })) };
+};
+
+export const loadSearch = async (path: string, signal?: AbortSignal) => (await getJson<{ entries: SearchEntry[] }>(path, signal)).entries;
+
+export const loadTableDetail = async (path: string, signal?: AbortSignal): Promise<TableDetail> => {
+  const raw = await getJson<RawDetail>(path, signal);
+  return { id: raw.id, name: raw.name, rowCount: raw.rowCount, processedAt: raw.latestProcessedAt, sourceObject: raw.source?.objectName, sourceKind: raw.source?.kind, columns: raw.columns, measures: raw.measures, partitions: raw.partitions };
+};
+
+export const loadDax = async (path: string, signal?: AbortSignal) => (await getJson<{ expressions: Record<string, string> }>(path, signal)).expressions;
