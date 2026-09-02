@@ -1,21 +1,7 @@
 'use client';
 
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import type {
-  KeyboardEvent as ReactKeyboardEvent,
-  PointerEvent as ReactPointerEvent,
-  ReactNode,
-} from 'react';
-import type { ForceGraphMethods, NodeObject } from 'react-force-graph-3d';
-import SpriteText from 'three-spritetext';
-import * as THREE from 'three';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
   Braces,
   Check,
@@ -43,14 +29,15 @@ import {
 } from '@/lib/model-loader';
 import type {
   ModelSnapshot,
-  ModelTable,
   SearchEntry,
   TableDetail,
 } from '@/lib/model-types';
+import {
+  PremiumGraph,
+  type PremiumGraphHandle,
+} from '@/components/premium-graph';
 
-type GraphNode = NodeObject<ModelTable>;
 type SearchResult = SearchEntry & { score: number };
-type NodeVisual = { group: THREE.Group; mesh: THREE.Mesh; label?: SpriteText };
 
 const emptyModel: ModelSnapshot = {
   id: '',
@@ -59,25 +46,6 @@ const emptyModel: ModelSnapshot = {
   tables: [],
   links: [],
 };
-const sphereGeometry = new THREE.SphereGeometry(1, 12, 12);
-const materials = {
-  background: new THREE.MeshBasicMaterial({
-    color: '#d1d1cc',
-    transparent: true,
-    opacity: 0.58,
-  }),
-  connected: new THREE.MeshBasicMaterial({
-    color: '#686964',
-    transparent: true,
-    opacity: 0.92,
-  }),
-  hovered: new THREE.MeshBasicMaterial({ color: '#3d3d3a' }),
-  selected: new THREE.MeshBasicMaterial({ color: '#171716' }),
-};
-sphereGeometry.dispose = () => {};
-Object.values(materials).forEach((material) => {
-  material.dispose = () => {};
-});
 
 const formatNumber = (value: number | null) =>
   value === null
@@ -96,10 +64,6 @@ const formatDate = (value: string | null) =>
         hour: '2-digit',
         minute: '2-digit',
       }).format(new Date(value));
-const endpointId = (endpoint: unknown) =>
-  typeof endpoint === 'string'
-    ? endpoint
-    : String((endpoint as { id?: string })?.id ?? '');
 
 function Highlight({ text, query }: { text: string; query: string }) {
   const index = text.toLowerCase().indexOf(query.toLowerCase());
@@ -185,31 +149,15 @@ function VirtualRows<T>({
 }
 
 export function ModelCatalog() {
-  const graphRef = useRef<ForceGraphMethods<ModelTable> | undefined>();
-  const graphAreaRef = useRef<HTMLDivElement | null>(null);
-  const visualsRef = useRef(new Map<string, NodeVisual>());
-  const hoverProgressRef = useRef(0);
-  const pointerTickRef = useRef(0);
-  const selectedIdRef = useRef('');
-  const navigationRef = useRef(false);
-  const navigationTimerRef = useRef(0);
+  const graphRef = useRef<PremiumGraphHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const loadStartedRef = useRef(performance.now());
-  const [GraphComponent, setGraphComponent] = useState<
-    null | typeof import('react-force-graph-3d').default
-  >(null);
-  const [graphSize, setGraphSize] = useState<{
-    width: number;
-    height: number;
-  } | null>(null);
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
   const [modelCache, setModelCache] = useState<Record<string, ModelSnapshot>>(
     {},
   );
   const [activeModelId, setActiveModelId] = useState('');
   const [selectedId, setSelectedId] = useState('');
-  const [hoveredId, setHoveredId] = useState('');
-  const [proximityIds, setProximityIds] = useState<Set<string>>(new Set());
   const [showHidden, setShowHidden] = useState(false);
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -228,43 +176,12 @@ export function ModelCatalog() {
   const [loadingPhase, setLoadingPhase] = useState('Loading model index');
   const [loadingProgress, setLoadingProgress] = useState(12);
   const [loadingElapsed, setLoadingElapsed] = useState(0);
-  const [isNavigating, setIsNavigating] = useState(false);
   const [dataMode, setDataMode] = useState<'extracted' | 'sample'>('extracted');
   const [copiedMeasureId, setCopiedMeasureId] = useState('');
   const [toast, setToast] = useState('');
   const [infoOpen, setInfoOpen] = useState(false);
   const [motionReduced, setMotionReduced] = useState(false);
   const activeModel = modelCache[activeModelId] ?? emptyModel;
-  const isLarge = activeModel.tables.length > 150;
-  const attachGraph = useCallback(
-    (graph: ForceGraphMethods<ModelTable> | null) => {
-      if (!graph) {
-        graphRef.current = undefined;
-        return;
-      }
-      graph.pauseAnimation();
-      graphRef.current = graph;
-      requestAnimationFrame(() => {
-        if (graphRef.current !== graph) return;
-        graph.zoomToFit(500, 8);
-        graph.resumeAnimation();
-        window.setTimeout(() => {
-          if (graphRef.current !== graph || selectedIdRef.current) return;
-          const camera = graph.camera() as THREE.PerspectiveCamera;
-          graph.cameraPosition(
-            {
-              x: camera.position.x * 0.62,
-              y: camera.position.y * 0.62,
-              z: camera.position.z * 0.62,
-            },
-            { x: 0, y: 0, z: 0 },
-            450,
-          );
-        }, 600);
-      });
-    },
-    [],
-  );
 
   const visibleTables = useMemo(
     () => activeModel.tables.filter((table) => showHidden || !table.hidden),
@@ -274,35 +191,12 @@ export function ModelCatalog() {
     () => new Set(visibleTables.map((table) => table.id)),
     [visibleTables],
   );
-  useEffect(() => {
-    visualsRef.current.forEach((visual, id) => {
-      if (!visibleIds.has(id)) {
-        if (visual.label) {
-          visual.label.material.map?.dispose();
-          visual.label.material.dispose();
-        }
-        visualsRef.current.delete(id);
-      }
-    });
-  }, [visibleIds]);
-  const graphData = useMemo(
-    () => ({
-      nodes: visibleTables.map((table) => ({
-        ...table,
-        x: table.x,
-        y: table.y,
-        z: table.z,
-        fx: table.x,
-        fy: table.y,
-        fz: table.z,
-      })),
-      links: activeModel.links
-        .filter(
-          (link) => visibleIds.has(link.source) && visibleIds.has(link.target),
-        )
-        .map((link) => ({ ...link })),
-    }),
-    [activeModel, visibleIds, visibleTables],
+  const visibleLinks = useMemo(
+    () =>
+      activeModel.links.filter(
+        (link) => visibleIds.has(link.source) && visibleIds.has(link.target),
+      ),
+    [activeModel.links, visibleIds],
   );
 
   const neighborMap = useMemo(() => {
@@ -316,54 +210,10 @@ export function ModelCatalog() {
     return map;
   }, [activeModel.links]);
   const selectedNeighbors = neighborMap.get(selectedId) ?? new Set<string>();
-  const hoveredNeighbors = neighborMap.get(hoveredId) ?? new Set<string>();
   const selectedTable = activeModel.tables.find(
     (table) => table.id === selectedId,
   );
   const selectedDetail = details[selectedId];
-  useEffect(() => {
-    selectedIdRef.current = selectedId;
-  }, [selectedId]);
-  const beginNavigation = useCallback(() => {
-    window.clearTimeout(navigationTimerRef.current);
-    navigationRef.current = true;
-    setIsNavigating(true);
-    setHoveredId('');
-    hoverProgressRef.current = 0;
-  }, []);
-  const endNavigation = useCallback(() => {
-    window.clearTimeout(navigationTimerRef.current);
-    navigationTimerRef.current = window.setTimeout(() => {
-      navigationRef.current = false;
-      setIsNavigating(false);
-    }, 140);
-  }, []);
-
-  useEffect(() => {
-    if (!selectedId) return;
-    const timer = window.setTimeout(() => {
-      const graph = graphRef.current;
-      const node = graphData.nodes.find((item) => item.id === selectedId);
-      if (!graph || node?.x === undefined) return;
-      const distance = Math.max(
-        1,
-        Math.hypot(node.x, node.y ?? 0, node.z ?? 0),
-      );
-      const ratio = 1 + 180 / distance;
-      graph.cameraPosition(
-        { x: node.x * ratio, y: (node.y ?? 0) * ratio, z: node.z ?? 0 },
-        { x: node.x, y: node.y ?? 0, z: node.z ?? 0 },
-        motionReduced ? 0 : 650,
-      );
-    }, 700);
-    return () => clearTimeout(timer);
-  }, [graphData.nodes, graphSize, motionReduced, selectedId]);
-
-  useEffect(() => {
-    import('react-force-graph-3d').then(({ default: Graph }) =>
-      setGraphComponent(() => Graph),
-    );
-  }, []);
   useEffect(() => {
     if (!loading) return;
     const timer = window.setInterval(
@@ -397,17 +247,6 @@ export function ModelCatalog() {
       window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     );
   }, []);
-  useEffect(() => {
-    const area = graphAreaRef.current;
-    if (!area) return;
-    const resize = () =>
-      setGraphSize({ width: area.clientWidth, height: area.clientHeight });
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(area);
-    return () => observer.disconnect();
-  }, []);
-
   useEffect(() => {
     const controller = new AbortController();
     (async () => {
@@ -533,132 +372,6 @@ export function ModelCatalog() {
   }, [query, searchEntries, showHidden]);
   useEffect(() => setActiveSearchIndex(0), [query]);
 
-  const activeLabelIds = useMemo(() => {
-    const ids = new Set(proximityIds);
-    if (selectedId) ids.add(selectedId);
-    if (hoveredId) ids.add(hoveredId);
-    selectedNeighbors.forEach((id) => ids.add(id));
-    hoveredNeighbors.forEach((id) => ids.add(id));
-    return ids;
-  }, [
-    hoveredId,
-    hoveredNeighbors,
-    proximityIds,
-    selectedId,
-    selectedNeighbors,
-  ]);
-
-  const updateVisuals = useCallback(() => {
-    visualsRef.current.forEach((visual, id) => {
-      const isSelected = id === selectedId,
-        isHovered = id === hoveredId;
-      const isConnected = selectedNeighbors.has(id) || hoveredNeighbors.has(id);
-      visual.mesh.material = isSelected
-        ? materials.selected
-        : isHovered
-          ? materials.hovered
-          : isConnected
-            ? materials.connected
-            : materials.background;
-      const degree = neighborMap.get(id)?.size ?? 0;
-      const size =
-        (isSelected ? 5.8 : isHovered ? 5 : 3.2) +
-        Math.min(2.5, Math.sqrt(degree) * 0.72);
-      visual.mesh.scale.setScalar(size);
-      const shouldLabel = activeLabelIds.has(id);
-      if (shouldLabel && !visual.label) {
-        const table = activeModel.tables.find((item) => item.id === id);
-        if (!table) return;
-        const label = new SpriteText(
-          table.name.toUpperCase(),
-          isSelected || isHovered ? 3.1 : 2.15,
-          isSelected || isHovered ? '#f4f4f0' : '#555550',
-        );
-        label.fontFace = 'Arial';
-        label.strokeWidth = 2.2;
-        label.strokeColor = isSelected || isHovered ? '#222220' : '#f3f3f0';
-        label.position.set(0, -(size + 4), 0);
-        visual.group.add(label);
-        visual.label = label;
-      } else if (!shouldLabel && visual.label) {
-        visual.group.remove(visual.label);
-        visual.label.material.map?.dispose();
-        visual.label.material.dispose();
-        visual.label = undefined;
-      }
-    });
-    graphRef.current?.refresh();
-  }, [
-    activeLabelIds,
-    activeModel.tables,
-    hoveredId,
-    hoveredNeighbors,
-    neighborMap,
-    selectedId,
-    selectedNeighbors,
-  ]);
-  useEffect(() => {
-    const frame = requestAnimationFrame(updateVisuals);
-    return () => cancelAnimationFrame(frame);
-  }, [updateVisuals]);
-
-  useEffect(() => {
-    const started = performance.now();
-    const from = hoverProgressRef.current;
-    const target = hoveredId && !isNavigating && !motionReduced ? 1 : 0;
-    let frame = 0;
-    const animate = (time: number) => {
-      const t = Math.min(1, (time - started) / 320);
-      hoverProgressRef.current =
-        from + (target - from) * (1 - Math.pow(1 - t, 3));
-      if (t < 1) frame = requestAnimationFrame(animate);
-    };
-    frame = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(frame);
-  }, [hoveredId, isNavigating, motionReduced]);
-
-  const createNode = useCallback((node: object) => {
-    const table = node as ModelTable;
-    const group = new THREE.Group();
-    const mesh = new THREE.Mesh(sphereGeometry, materials.background);
-    mesh.scale.setScalar(3.2);
-    group.add(mesh);
-    visualsRef.current.set(table.id, { group, mesh });
-    return group;
-  }, []);
-  const positionNode = (
-    object: THREE.Object3D,
-    coords: { x: number; y: number; z: number },
-    node: GraphNode,
-  ) => {
-    let x = coords.x,
-      y = coords.y,
-      z = coords.z;
-    if (
-      !navigationRef.current &&
-      hoveredId &&
-      hoveredNeighbors.has(String(node.id))
-    ) {
-      const hovered = graphData.nodes.find((item) => item.id === hoveredId);
-      if (hovered?.x !== undefined) {
-        const p = 0.09 * hoverProgressRef.current;
-        x += (hovered.x - x) * p;
-        y += ((hovered.y ?? 0) - y) * p;
-        z += ((hovered.z ?? 0) - z) * p;
-      }
-    }
-    object.position.set(x, y, z);
-    return true;
-  };
-  const linkIsActive = (link: { source?: unknown; target?: unknown }) => {
-    const source = endpointId(link.source),
-      target = endpointId(link.target);
-    return (
-      (!!selectedId && (source === selectedId || target === selectedId)) ||
-      (!!hoveredId && (source === hoveredId || target === hoveredId))
-    );
-  };
-
   const selectTable = (
     tableId: string,
     kind?: SearchEntry['type'],
@@ -720,35 +433,6 @@ export function ModelCatalog() {
     }
   };
 
-  const pointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (
-      !graphRef.current ||
-      performance.now() - pointerTickRef.current <
-        (navigationRef.current ? 125 : 90)
-    )
-      return;
-    pointerTickRef.current = performance.now();
-    const rect = event.currentTarget.getBoundingClientRect(),
-      x = event.clientX - rect.left,
-      y = event.clientY - rect.top;
-    const nearest = graphData.nodes
-      .map((node) => {
-        const screen = graphRef.current!.graph2ScreenCoords(
-          node.x ?? 0,
-          node.y ?? 0,
-          node.z ?? 0,
-        );
-        return {
-          id: node.id,
-          distance: Math.hypot(screen.x - x, screen.y - y),
-        };
-      })
-      .filter((item) => item.distance < 170)
-      .sort((a, b) => a.distance - b.distance)
-      .slice(0, 15);
-    setProximityIds(new Set(nearest.map((item) => item.id)));
-  };
-
   const connectedTables = activeModel.tables.filter((table) =>
     selectedNeighbors.has(table.id),
   );
@@ -784,7 +468,7 @@ export function ModelCatalog() {
     window.setTimeout(() => setCopiedMeasureId(''), 1600);
   };
   const fitView = () => {
-    graphRef.current?.zoomToFit(500, 8);
+    graphRef.current?.fitView();
     setToast('Model fitted to view');
   };
   const clearSelection = () => {
@@ -801,71 +485,18 @@ export function ModelCatalog() {
     >
       <div className="grain" aria-hidden="true" />
       <div
-        ref={graphAreaRef}
         className="graph-canvas"
         aria-label="Interactive table relationship graph"
-        onPointerDown={beginNavigation}
-        onPointerUp={endNavigation}
-        onPointerCancel={endNavigation}
-        onWheel={() => {
-          beginNavigation();
-          endNavigation();
-        }}
-        onPointerMove={pointerMove}
-        onPointerLeave={() => {
-          endNavigation();
-          setProximityIds(new Set());
-        }}
       >
-        {GraphComponent && graphSize && (
-          <GraphComponent
-            ref={attachGraph}
-            width={graphSize.width}
-            height={graphSize.height}
-            graphData={graphData}
-            backgroundColor="#f3f3f0"
-            nodeThreeObject={createNode}
-            nodePositionUpdate={positionNode}
-            nodeLabel={() => ''}
-            onEngineStop={updateVisuals}
-            onNodeHover={(node) => {
-              if (!navigationRef.current) setHoveredId(String(node?.id ?? ''));
-            }}
-            onNodeClick={(node) => selectTable(String(node.id))}
-            linkVisibility={linkIsActive}
-            linkColor={(link) =>
-              endpointId(link.source) === selectedId ||
-              endpointId(link.target) === selectedId
-                ? '#4b4b47'
-                : '#969690'
-            }
-            linkWidth={(link) =>
-              endpointId(link.source) === selectedId ||
-              endpointId(link.target) === selectedId
-                ? 1
-                : 0.55
-            }
-            linkOpacity={0.72}
-            linkCurvature={(link) =>
-              0.04 +
-              ((String(endpointId(link.source)).length +
-                String(endpointId(link.target)).length) %
-                4) *
-                0.018
-            }
-            linkResolution={isNavigating ? 1 : isLarge ? 2 : 4}
-            linkDirectionalParticles={(link) =>
-              isNavigating || motionReduced ? 0 : linkIsActive(link) ? 2 : 0
-            }
-            linkDirectionalParticleSpeed={0.0025}
-            linkDirectionalParticleWidth={0.8}
-            linkDirectionalParticleColor="#4b4b47"
-            enableNodeDrag={false}
-            showNavInfo={false}
-            warmupTicks={0}
-            cooldownTicks={0}
-          />
-        )}
+        <PremiumGraph
+          key={`${activeModelId}:${showHidden ? 'all' : 'visible'}`}
+          ref={graphRef}
+          tables={visibleTables}
+          links={visibleLinks}
+          selectedId={selectedId}
+          motionReduced={motionReduced}
+          onSelect={(id) => selectTable(id)}
+        />
       </div>
       <header className="topbar">
         <div className="brand-mark">

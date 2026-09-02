@@ -51,6 +51,25 @@ button {
 .graph-canvas canvas {
   outline: none;
 }
+.premium-graph,
+.premium-graph-webgl,
+.premium-labels {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.premium-graph {
+  overflow: hidden;
+}
+.premium-graph-webgl,
+.premium-labels {
+  display: block;
+}
+.premium-labels {
+  z-index: 2;
+  pointer-events: none;
+}
 .grain {
   position: absolute;
   inset: 0;
