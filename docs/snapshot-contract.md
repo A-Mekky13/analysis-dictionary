@@ -20,7 +20,7 @@ data/
 4. One table-detail file after selecting a node
 5. One table DAX file after opening a measure
 
-All files use `schemaVersion: 2`. IDs are stable machine identifiers; names are labels. Row counts and processing timestamps may be null. Credentials, connection strings, server names, complete source queries, M expressions, role filters and gateway details are excluded. DAX appears only in the dedicated per-table files.
+All files use `schemaVersion: 2`. IDs are stable machine identifiers; names are labels. Table row counts come from the read-only `DISCOVER_STORAGE_TABLES` rowset and may be null when discovery is unavailable or a count cannot be validated. Partition row counts remain null. Credentials, connection strings, server names, complete source queries, M expressions, role filters and gateway details are excluded. DAX appears only in the dedicated per-table files.
 
 Extraction stages outside the served website directory, then copies completed files into a new immutable `snapshots/<generation>/` directory. Only after copying succeeds is `models.json` replaced by a same-directory rename. Existing model files are never overwritten. Failed/empty extractions leave the live manifest unchanged; abandoned generations are never referenced by it.
 

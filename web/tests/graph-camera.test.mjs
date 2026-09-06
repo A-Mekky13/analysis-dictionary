@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PerspectiveCamera, Quaternion, Euler, Matrix4, Vector3 } from 'three';
-import { fitNeighborhood, transformGraphPoints } from '../lib/graph-camera.ts';
+import {
+  fitNeighborhood,
+  outsideOrbitSelectionFit,
+  transformGraphPoints,
+} from '../lib/graph-camera.ts';
 
 test('fits every relative with label margins across aspect ratios and orientations', () => {
   const points = [
@@ -88,6 +92,88 @@ test('full-model fit respects both viewport axes after root rotation', () => {
       const projected = point.clone().project(camera);
       assert.ok(Math.abs(projected.x) < 1);
       assert.ok(Math.abs(projected.y) < 1);
+    }
+  }
+});
+
+test('outside orbit uses clearance waypoints for opposite and interior starts', () => {
+  const points = [
+    new Vector3(-60, 0, 0),
+    new Vector3(90, 40, -30),
+    new Vector3(30, -70, 20),
+  ];
+  for (const current of [new Vector3(0, 0, 0), new Vector3(-600, 0, 0)]) {
+    const orbit = outsideOrbitSelectionFit(
+      points,
+      points[1],
+      new Vector3(),
+      current,
+      new Quaternion(),
+      45,
+      900,
+      700,
+      900,
+    );
+    for (let index = 22; index <= 100; index++)
+      assert.ok(
+        orbit.sample(index / 100).length() >= orbit.minimumRadius - 0.001,
+      );
+    assert.ok(orbit.transitRadius >= 948);
+    assert.ok(orbit.fit.position.distanceTo(orbit.fit.center) > 0);
+    const camera = new PerspectiveCamera(45, 900 / 700, 0.1, 5000);
+    camera.position.copy(orbit.fit.position);
+    camera.quaternion.copy(orbit.fit.orientation);
+    camera.updateMatrixWorld();
+    for (const point of points) {
+      const projected = point.clone().project(camera);
+      assert.ok(Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1);
+    }
+  }
+});
+
+test('outside arc is continuous and finite for exactly opposite and central selections', () => {
+  for (const selected of [new Vector3(0, 0, -100), new Vector3()]) {
+    const points = [
+      selected,
+      new Vector3(-30, 30, -100),
+      new Vector3(30, -30, -100),
+    ];
+    const start = new Vector3(0, 0, 600);
+    const orbit = outsideOrbitSelectionFit(
+      points,
+      selected,
+      new Vector3(),
+      start,
+      new Quaternion(),
+      45,
+      640,
+      900,
+      300,
+    );
+    assert.ok(orbit.sample(0).distanceTo(start) < 1e-6);
+    assert.ok(orbit.sample(1).distanceTo(orbit.fit.position) < 1e-6);
+    for (let index = 0; index <= 200; index++) {
+      const point = orbit.sample(index / 200);
+      assert.ok(point.toArray().every(Number.isFinite));
+      assert.ok(point.length() >= orbit.minimumRadius - 1e-6);
+    }
+    for (const boundary of [0.22, 0.78])
+      assert.ok(
+        orbit
+          .sample(boundary - 1e-7)
+          .distanceTo(orbit.sample(boundary + 1e-7)) < 0.01,
+      );
+    const camera = new PerspectiveCamera(45, 640 / 900, 0.1, 5000);
+    camera.position.copy(orbit.fit.position);
+    camera.lookAt(orbit.fit.center);
+    camera.updateMatrixWorld();
+    for (const point of points) {
+      const projected = point.clone().project(camera);
+      assert.ok(
+        Math.abs(projected.x) < 1 &&
+          Math.abs(projected.y) < 1 &&
+          projected.z < 1,
+      );
     }
   }
 });

@@ -53,6 +53,22 @@ try
         Check(latest.SequenceEqual(File.ReadAllBytes(Path.Combine(output, "models.json"))), "Publication failure must preserve the active manifest");
     }
     Console.WriteLine("PASS: publication, retained generations, staging failure, empty extraction, filename collisions and split DAX");
+
+    var storageRows = """
+      <Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body xmlns="http://schemas.xmlsoap.org/soap/envelope/"><root xmlns="urn:schemas-microsoft-com:xml-analysis"><row><TABLE_ID>Fact Sales (1)</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>42</ROWS_COUNT></row><row><TABLE_ID>Fact Sales (2)</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>42</ROWS_COUNT></row><row><TABLE_ID>H$Fact Sales</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>999</ROWS_COUNT></row><row><TABLE_ID>Dim Date</TABLE_ID><DIMENSION_NAME>Date</DIMENSION_NAME><ROWS_COUNT>0</ROWS_COUNT></row><row><TABLE_ID>Fact Bad</TABLE_ID><DIMENSION_NAME>Bad</DIMENSION_NAME><ROWS_COUNT>-1</ROWS_COUNT></row><row><TABLE_ID>Fact Missing</TABLE_ID><DIMENSION_NAME>Missing</DIMENSION_NAME></row></root></Body></Envelope>
+      """;
+    var parsedRows = RowCountDiscoverer.Parse(storageRows);
+    Check(parsedRows.Counts["Sales"] == 42 && parsedRows.Counts["Date"] == 0, "Valid totals and zero row counts must parse");
+    Check(!parsedRows.Counts.ContainsKey("Bad") && !parsedRows.Counts.ContainsKey("Missing"), "Invalid or missing row counts must remain unavailable");
+    var duplicate = RowCountDiscoverer.Parse("<root><row><TABLE_ID>Fact</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>1</ROWS_COUNT></row><row><TABLE_ID>Fact</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>2</ROWS_COUNT></row></root>");
+    Check(!duplicate.Counts.ContainsKey("Sales") && duplicate.Warning is not null, "Conflicting duplicate counts must be omitted");
+    var error = RowCountDiscoverer.Parse("<Envelope><Error><Description>denied</Description></Error></Envelope>");
+    Check(error.Counts.Count == 0 && error.Warning is not null, "XMLA errors must fail soft");
+    var scoped = RowCountDiscoverer.Parse("<root><row><DATABASE_NAME>Wanted</DATABASE_NAME><TABLE_ID>Fact (1)</TABLE_ID><DIMENSION_NAME>Fact</DIMENSION_NAME><TABLE_PARTITIONS_COUNT>12</TABLE_PARTITIONS_COUNT><ROWS_COUNT>123</ROWS_COUNT></row><row><DATABASE_NAME>Other</DATABASE_NAME><TABLE_ID>Fact (1)</TABLE_ID><DIMENSION_NAME>Fact</DIMENSION_NAME><ROWS_COUNT>999</ROWS_COUNT></row><row><DATABASE_NAME>Wanted</DATABASE_NAME><TABLE_ID>R$Fact</TABLE_ID><DIMENSION_NAME>Fact</DIMENSION_NAME><ROWS_COUNT>99999</ROWS_COUNT></row><row><DATABASE_NAME>Wanted</DATABASE_NAME><TABLE_ID>U$Fact</TABLE_ID><DIMENSION_NAME>Fact</DIMENSION_NAME><ROWS_COUNT>88888</ROWS_COUNT></row></root>", "Wanted");
+    Check(scoped.Counts["Fact"] == 123 && scoped.Counts.Count == 1, "Use model-scoped table totals without multiplying by partitions or counting internal structures");
+    Check(RowCountDiscoverer.Parse("not xml").Warning is not null, "Malformed XML must fail soft");
+    Check(RowCountDiscoverer.Parse("<Envelope><Fault><faultstring>denied</faultstring></Fault></Envelope>").Warning is not null, "SOAP faults must fail soft");
+    Console.WriteLine("PASS: storage row count parsing, internal rows, invalid values and XMLA errors");
 }
 finally { if (Directory.Exists(output)) Directory.Delete(output, true); }
 

@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Microsoft.AnalysisServices.Tabular;
+using XmlaRequestType = Microsoft.AnalysisServices.XmlaRequestType;
 
 namespace AnalysisDictionary.Extractor;
 
@@ -16,10 +18,12 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
 
     public AnalysisServicesSnapshotReader(string serverName)
     {
-        var connectionString = serverName.Contains('=', StringComparison.Ordinal)
-            ? serverName
-            : $"DataSource={serverName}";
-        _server.Connect(connectionString);
+        var connection = new System.Data.Common.DbConnectionStringBuilder {
+            ConnectionString = serverName.Contains('=', StringComparison.Ordinal) ? serverName : $"DataSource={serverName}"
+        };
+        if (!connection.ContainsKey("Connect Timeout")) connection["Connect Timeout"] = 15;
+        if (!connection.ContainsKey("Timeout")) connection["Timeout"] = 15;
+        _server.Connect(connection.ConnectionString);
     }
 
     public IReadOnlyList<ModelSnapshot> Read(IReadOnlySet<string> modelAllowlist)
@@ -34,13 +38,14 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             .ToArray();
     }
 
-    private static ModelSnapshot ReadDatabase(Database database, DateTimeOffset capturedAt)
+    private ModelSnapshot ReadDatabase(Database database, DateTimeOffset capturedAt)
     {
+        var rowCounts = ReadRowCounts(database.Name);
         var tableIds = database.Model.Tables.ToDictionary(
             table => table,
             table => StableId(table.LineageTag, database.Name, table.Name));
 
-        var tables = database.Model.Tables.Select(table => ReadTable(table, tableIds[table])).ToArray();
+        var tables = database.Model.Tables.Select(table => ReadTable(table, tableIds[table], rowCounts)).ToArray();
         var relationships = database.Model.Relationships
             .OfType<SingleColumnRelationship>()
             .Where(relationship => relationship.FromColumn?.Table is not null && relationship.ToColumn?.Table is not null)
@@ -53,7 +58,35 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         return new ModelSnapshot(1, StableId(database.ID, database.Name), database.Name, capturedAt, tables, relationships);
     }
 
-    private static TableSnapshot ReadTable(Table table, string tableId)
+    private IReadOnlyDictionary<string, long> ReadRowCounts(string modelName)
+    {
+        var empty = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            XNamespace xmla = "urn:schemas-microsoft-com:xml-analysis";
+            var request = new XElement(xmla + "Discover",
+                new XElement(xmla + "RequestType", "DISCOVER_STORAGE_TABLES"),
+                new XElement(xmla + "Restrictions", new XElement(xmla + "RestrictionList",
+                    new XElement(xmla + "DATABASE_NAME", modelName))),
+                new XElement(xmla + "Properties", new XElement(xmla + "PropertyList",
+                    new XElement(xmla + "Catalog", modelName),
+                    new XElement(xmla + "Format", "Tabular"),
+                    new XElement(xmla + "Content", "Data"))));
+            var envelope = new XElement(XName.Get("Envelope", "http://schemas.xmlsoap.org/soap/envelope/"),
+                new XElement(XName.Get("Body", "http://schemas.xmlsoap.org/soap/envelope/"), request));
+            using var reader = _server.SendXmlaRequest(XmlaRequestType.Discover, new StringReader(envelope.ToString(System.Xml.Linq.SaveOptions.DisableFormatting)));
+            var result = RowCountDiscoverer.Parse(XDocument.Load(reader), modelName);
+            if (result.Warning is not null) Console.Error.WriteLine($"Warning: {modelName}: {result.Warning}");
+            return result.Counts;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Warning: {modelName}: storage table discovery unavailable ({exception.GetType().Name})");
+            return empty;
+        }
+    }
+
+    private static TableSnapshot ReadTable(Table table, string tableId, IReadOnlyDictionary<string, long> rowCounts)
     {
         var partitions = table.Partitions.Select(partition =>
         {
@@ -106,7 +139,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             table.Name,
             ClassifyTable(table),
             table.IsHidden,
-            null,
+            rowCounts.TryGetValue(table.Name, out var rowCount) ? rowCount : null,
             latestProcessedAt,
             source,
             columns,

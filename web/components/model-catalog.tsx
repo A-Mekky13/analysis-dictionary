@@ -61,6 +61,8 @@ const formatNumber = (value: number | null) =>
         notation: 'compact',
         maximumFractionDigits: 1,
       }).format(value);
+const formatExactNumber = (value: number | null) =>
+  value === null ? null : new Intl.NumberFormat('en-US').format(value);
 const formatDate = (value: string | null) =>
   value === null
     ? 'Unavailable'
@@ -828,11 +830,25 @@ export function ModelCatalog() {
                 <span>{selectedDetail.sourceKind ?? 'SOURCE'}</span>
                 <code>{selectedDetail.sourceObject ?? 'Unavailable'}</code>
               </p>
-              <div className="metric-grid">
-                <div>
-                  <span>ROWS</span>
-                  <strong>{formatNumber(selectedDetail.rowCount)}</strong>
-                </div>
+              <div
+                className={`metric-grid ${selectedDetail.rowCount === null ? 'single-metric' : ''}`}
+              >
+                {selectedDetail.rowCount !== null && (
+                  <div>
+                    <span>ROWS</span>
+                    <strong
+                      title={`${formatExactNumber(selectedDetail.rowCount)} rows`}
+                      aria-label={`${formatExactNumber(selectedDetail.rowCount)} rows`}
+                    >
+                      {formatNumber(selectedDetail.rowCount)}
+                    </strong>
+                    {selectedDetail.partitions.length > 1 && (
+                      <small>
+                        Across {selectedDetail.partitions.length} partitions
+                      </small>
+                    )}
+                  </div>
+                )}
                 <div>
                   <span>LATEST PROCESSING</span>
                   <strong>{formatDate(selectedDetail.processedAt)}</strong>
@@ -949,10 +965,16 @@ export function ModelCatalog() {
                       <div className="partition-row">
                         <span>{partition.name}</span>
                         <small>
-                          {partition.rowCount === null
-                            ? 'Rows unavailable'
-                            : `${formatNumber(partition.rowCount)} rows`}{' '}
-                          · {formatDate(partition.processedAt)}
+                          {partition.rowCount !== null && (
+                            <span
+                              title={`${formatExactNumber(partition.rowCount)} rows`}
+                              aria-label={`${formatExactNumber(partition.rowCount)} rows`}
+                            >
+                              {formatNumber(partition.rowCount)} rows
+                            </span>
+                          )}
+                          {partition.rowCount !== null && ' · '}
+                          {formatDate(partition.processedAt)}
                         </small>
                       </div>
                     )}

@@ -446,6 +446,13 @@ button {
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
+.metric-grid.single-metric {
+  grid-template-columns: 1fr;
+}
+.metric-grid.single-metric > div + div {
+  border-left: 0;
+  padding-left: 0;
+}
 .metric-grid > div {
   min-height: 100px;
   padding: 20px 12px 18px 0;

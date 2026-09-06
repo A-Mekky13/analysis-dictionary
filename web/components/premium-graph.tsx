@@ -9,7 +9,12 @@ import {
 } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { fitNeighborhood, transformGraphPoints } from '@/lib/graph-camera';
+import {
+  ENABLE_OUTSIDE_ORBIT_SELECTION_FIT,
+  fitNeighborhood,
+  outsideOrbitSelectionFit,
+  transformGraphPoints,
+} from '@/lib/graph-camera';
 import type { ModelLink, ModelTable } from '@/lib/model-types';
 
 export type PremiumGraphHandle = {
@@ -71,6 +76,7 @@ type Runtime = {
     lookAt: THREE.Vector3;
     started: number;
     duration: number;
+    pathSample?: (time: number) => THREE.Vector3;
   };
 };
 
@@ -212,13 +218,43 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       );
       if (!points.length) return;
       const host = hostRef.current!;
-      const fit = fitNeighborhood(
-        points,
-        runtime.camera.quaternion,
-        runtime.camera.fov,
-        host.clientWidth,
-        host.clientHeight,
-      );
+      const fullModelRadius =
+        Math.max(
+          ...transformGraphPoints(
+            current.tables
+              .filter((item) => current.showHidden || !item.hidden)
+              .map(
+                (item) =>
+                  new THREE.Vector3(item.x ?? 0, item.y ?? 0, item.z ?? 0),
+              ),
+            runtime.graphContent.matrixWorld,
+          ).map((point) => point.distanceTo(runtime.graphRoot.position)),
+        ) + 10;
+      const orbit = ENABLE_OUTSIDE_ORBIT_SELECTION_FIT
+        ? outsideOrbitSelectionFit(
+            points,
+            transformGraphPoints(
+              [new THREE.Vector3(table.x ?? 0, table.y ?? 0, table.z ?? 0)],
+              runtime.graphContent.matrixWorld,
+            )[0],
+            runtime.graphRoot.position,
+            runtime.camera.position,
+            runtime.camera.quaternion,
+            runtime.camera.fov,
+            host.clientWidth,
+            host.clientHeight,
+            fullModelRadius,
+          )
+        : undefined;
+      const fit = orbit
+        ? orbit.fit
+        : fitNeighborhood(
+            points,
+            runtime.camera.quaternion,
+            runtime.camera.fov,
+            host.clientWidth,
+            host.clientHeight,
+          );
       runtime.framedId = id;
       runtime.cameraTween = {
         from: runtime.camera.position.clone(),
@@ -227,6 +263,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         lookAt: fit.center,
         started: performance.now(),
         duration: current.motionReduced ? 1 : 620,
+        pathSample: orbit?.sample,
       };
       runtime.invalidate();
     }, []);
@@ -878,11 +915,14 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             (time - runtime.cameraTween.started) / runtime.cameraTween.duration,
           );
           const eased = 1 - Math.pow(1 - t, 3);
-          camera.position.lerpVectors(
-            runtime.cameraTween.from,
-            runtime.cameraTween.to,
-            eased,
-          );
+          if (runtime.cameraTween.pathSample)
+            camera.position.copy(runtime.cameraTween.pathSample(eased));
+          else
+            camera.position.lerpVectors(
+              runtime.cameraTween.from,
+              runtime.cameraTween.to,
+              eased,
+            );
           controls.target.lerpVectors(
             runtime.cameraTween.fromTarget,
             runtime.cameraTween.lookAt,
@@ -941,7 +981,12 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
               (!current.selectedId &&
                 (adjacency.get(runtime.hoveredId)?.has(table.id) ?? false));
             tempPosition.set(table.x ?? 0, table.y ?? 0, table.z ?? 0);
-            if (hovered && related && !runtime.navigating) {
+            if (
+              hovered &&
+              related &&
+              !current.selectedId &&
+              !runtime.navigating
+            ) {
               tempPosition.lerp(hovered, 0.085 * runtime.hoverMix);
             }
             displayPositions[index].copy(tempPosition);
@@ -1031,12 +1076,16 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
 
         // Curves live in graph space. Spin and defocus opacity must not rebuild
         // their buffers; only topology and hover displacement affect them.
-        const linkStateKey = `${current.showHidden}:${current.selectedId}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`;
+        const linkStateKey = current.selectedId
+          ? `${current.showHidden}:${current.selectedId}`
+          : `${current.showHidden}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`;
         if (linkStateKey !== runtime.linkStateKey) {
           stats.curveBuilds++;
           buildLinks(current.selectedId, selectedLinks, 7);
           buildLinks(
-            runtime.hoveredId !== current.selectedId ? runtime.hoveredId : '',
+            !current.selectedId && runtime.hoveredId !== current.selectedId
+              ? runtime.hoveredId
+              : '',
             hoverLinks,
             6,
           );
@@ -1046,7 +1095,8 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
                 (current.selectedId &&
                   (link.sourceId === current.selectedId ||
                     link.targetId === current.selectedId)) ||
-                (runtime.hoveredId &&
+                (!current.selectedId &&
+                  runtime.hoveredId &&
                   (link.sourceId === runtime.hoveredId ||
                     link.targetId === runtime.hoveredId)),
             )

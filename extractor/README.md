@@ -10,7 +10,7 @@ dotnet run -- --server "YOUR-SERVER" --output "..\web\public\data" --models "Fin
 
 The connection uses the Windows identity running the process. Do not place credentials in arguments or output files.
 
-The extractor intentionally excludes connection strings, server names, complete SQL/M source queries, role filters, and gateway details. Row counts are currently emitted as unavailable rather than running potentially expensive model queries.
+The extractor intentionally excludes connection strings, server names, complete SQL/M source queries, role filters, and gateway details. Table row counts are read from one read-only `DISCOVER_STORAGE_TABLES` request per model. Counts are left unavailable when the rowset is denied, unsupported, malformed, invalid, or ambiguous; internal `H$`, `U$`, and `R$` storage records are ignored. No partition counts are inferred.
 
 Version 2 produces a graph file with precomputed coordinates, a dictionary-encoded search file, per-table detail files, and DAX loaded on demand. DAX bundles above 128 KiB split into individual measure files.
 
