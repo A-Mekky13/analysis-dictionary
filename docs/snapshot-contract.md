@@ -5,11 +5,11 @@ The extractor writes a staged, graph-first static data set. The browser never co
 ```text
 data/
   models.json
-  models/<model>/
+  snapshots/<generation>/models/<model>/
     graph.json              # table nodes, relationships and precomputed x/y/z
-    search.json             # pre-ranked table, measure and column names
+    search.json             # table dictionary + searchable names
     tables/<table>.json     # columns, measure headers, partitions and source
-    dax/<table>.json        # DAX expressions, fetched only on measure open
+    dax/<file>.json         # table bundle, or individual measure for large bundles
 ```
 
 ## Loading order
@@ -22,4 +22,12 @@ data/
 
 All files use `schemaVersion: 2`. IDs are stable machine identifiers; names are labels. Row counts and processing timestamps may be null. Credentials, connection strings, server names, complete source queries, M expressions, role filters and gateway details are excluded. DAX appears only in the dedicated per-table files.
 
-Extraction stages outside the served website directory, then copies completed model files and publishes `models.json` last. A failed extraction therefore leaves the previous manifest usable and cannot trigger the development server's staging-file watcher bug.
+Extraction stages outside the served website directory, then copies completed files into a new immutable `snapshots/<generation>/` directory. Only after copying succeeds is `models.json` replaced by a same-directory rename. Existing model files are never overwritten. Failed/empty extractions leave the live manifest unchanged; abandoned generations are never referenced by it.
+
+The browser revalidates the manifest and legacy `models/` paths (`no-cache`) and caches immutable `snapshots/` paths (`force-cache`). Cloudflare header rules are provided in `web/public/_headers`. Other static hosts should send `Cache-Control: no-cache` for the manifest, and `Cache-Control: public, max-age=31536000, immutable` for generation files. Enable HTTP Brotli/gzip on the chosen host; the application does not duplicate files with precompressed sidecars.
+
+Search files may use a compact v2 encoding: `tables: [{ id, name }]` and `entries: [{ type, name, table, hidden }]`, where `table` is a zero-based dictionary index. The loader reconstructs normalized names once on load. Legacy entries containing `tableId`, `tableName`, and `normalizedName` remain supported. Consumers must deploy the updated loader before publishing compact search files.
+
+DAX collections larger than 128 KiB of serialized JSON are split into individual measure files. Each measure header supplies its own `daxPath`; smaller collections retain one request per table. The object format remains `{ schemaVersion, tableId, expressions }`.
+
+Old generations are retained so open browser sessions can finish loading details. Hosting operations should apply a retention window appropriate to session lifetime (for example 30 days), preserving the active generation. Cleanup is deliberately not coupled to successful extraction. IDs remain unchanged; SHA-256 filenames avoid collisions between IDs containing filesystem-invalid characters.

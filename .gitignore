@@ -30,3 +30,9 @@ Thumbs.db
 *.log
 *.tmp
 
+
+# Immutable generated snapshots and verification output
+web/public/data/snapshots/
+tests/**/bin/
+tests/**/obj/
+web/*.tsbuildinfo

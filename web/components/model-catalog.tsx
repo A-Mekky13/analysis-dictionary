@@ -1,6 +1,13 @@
 'use client';
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
   Braces,
@@ -37,7 +44,7 @@ import {
   type PremiumGraphHandle,
 } from '@/components/premium-graph';
 
-type SearchResult = SearchEntry & { score: number };
+import { rankSearch } from '@/lib/search';
 
 const emptyModel: ModelSnapshot = {
   id: '',
@@ -148,10 +155,23 @@ function VirtualRows<T>({
   );
 }
 
+const subscribeMotion = (callback: () => void) => {
+  const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+  media.addEventListener('change', callback);
+  return () => media.removeEventListener('change', callback);
+};
+const getMotionPreference = () =>
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const serverMotionPreference = () => false;
+
 export function ModelCatalog() {
   const graphRef = useRef<PremiumGraphHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const loadStartedRef = useRef(performance.now());
+  const loadStartedRef = useRef(0);
+  const modelRequestRef = useRef<AbortController | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [detailError, setDetailError] = useState('');
+  const [detailRetry, setDetailRetry] = useState(0);
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
   const [modelCache, setModelCache] = useState<Record<string, ModelSnapshot>>(
     {},
@@ -180,25 +200,19 @@ export function ModelCatalog() {
   const [copiedMeasureId, setCopiedMeasureId] = useState('');
   const [toast, setToast] = useState('');
   const [infoOpen, setInfoOpen] = useState(false);
-  const [motionReduced, setMotionReduced] = useState(false);
+  const [motionOverride, setMotionReduced] = useState<boolean | null>(null);
+  const systemMotionReduced = useSyncExternalStore(
+    subscribeMotion,
+    getMotionPreference,
+    serverMotionPreference,
+  );
+  const motionReduced = motionOverride ?? systemMotionReduced;
   const activeModel = modelCache[activeModelId] ?? emptyModel;
 
   const visibleTables = useMemo(
     () => activeModel.tables.filter((table) => showHidden || !table.hidden),
     [activeModel, showHidden],
   );
-  const visibleIds = useMemo(
-    () => new Set(visibleTables.map((table) => table.id)),
-    [visibleTables],
-  );
-  const visibleLinks = useMemo(
-    () =>
-      activeModel.links.filter(
-        (link) => visibleIds.has(link.source) && visibleIds.has(link.target),
-      ),
-    [activeModel.links, visibleIds],
-  );
-
   const neighborMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
     activeModel.links.forEach((link) => {
@@ -213,7 +227,21 @@ export function ModelCatalog() {
   const selectedTable = activeModel.tables.find(
     (table) => table.id === selectedId,
   );
-  const selectedDetail = details[selectedId];
+  const selectedDetail =
+    details[selectedId] ??
+    (selectedTable && !selectedTable.detailPath
+      ? {
+          id: selectedTable.id,
+          name: selectedTable.name,
+          rowCount: selectedTable.rowCount ?? null,
+          processedAt: selectedTable.processedAt ?? null,
+          sourceObject: selectedTable.sourceObject,
+          sourceKind: selectedTable.sourceKind,
+          columns: selectedTable.columns ?? [],
+          measures: selectedTable.measures ?? [],
+          partitions: selectedTable.partitions ?? [],
+        }
+      : undefined);
   useEffect(() => {
     if (!loading) return;
     const timer = window.setInterval(
@@ -243,14 +271,12 @@ export function ModelCatalog() {
     return () => clearTimeout(timer);
   }, [toast]);
   useEffect(() => {
-    setMotionReduced(
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    );
-  }, []);
-  useEffect(() => {
+    loadStartedRef.current = performance.now();
     const controller = new AbortController();
-    (async () => {
+    void (async () => {
       try {
+        if (new URLSearchParams(location.search).get('demo') === '1')
+          throw new Error('Demo requested');
         setLoadingPhase('Loading model index');
         setLoadingProgress(14);
         const options = await loadModelOptions(controller.signal);
@@ -259,6 +285,8 @@ export function ModelCatalog() {
         const requested = new URLSearchParams(location.search).get('model');
         const option =
           options.find((item) => item.id === requested) ?? options[0];
+        if (!option)
+          throw new Error('No models are available in this snapshot.');
         const graph = await loadGraph(option, controller.signal);
         if (controller.signal.aborted) return;
         setLoadingPhase(`Positioning ${graph.tables.length} tables`);
@@ -275,14 +303,29 @@ export function ModelCatalog() {
             ? requestedTable
             : '',
         );
+        if (graph.tables.find((table) => table.id === requestedTable)?.hidden)
+          setShowHidden(true);
         setLoadingPhase('Opening graph');
         setLoadingProgress(100);
-        window.setTimeout(() => setLoading(false), 220);
-      } catch {
+        window.setTimeout(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        }, 220);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (new URLSearchParams(location.search).get('demo') !== '1') {
+          setLoadError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to load the model snapshot.',
+          );
+          setLoading(false);
+          return;
+        }
         setLoadingPhase('Loading sample fallback');
         setLoadingProgress(58);
         const sample = await import('@/lib/sample-model');
-        const graph = sample.sampleSnapshot;
+        if (controller.signal.aborted) return;
+        const graph = structuredClone(sample.sampleSnapshot);
         graph.tables.forEach((table, index) => {
           const angle = index * 2.39996;
           const radius = 35 + index * 2.2;
@@ -305,72 +348,90 @@ export function ModelCatalog() {
         setModelCache({ [graph.id]: graph });
         setActiveModelId(graph.id);
         setLoadingProgress(100);
-        window.setTimeout(() => setLoading(false), 180);
+        window.setTimeout(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        }, 180);
       }
     })();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      modelRequestRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     if (!activeModel.searchPath) return;
     const timer = window.setTimeout(() => {
-      loadSearch(activeModel.searchPath!)
-        .then(setSearchEntries)
-        .catch(() => setSearchEntries([]));
+      loadSearch(activeModel.searchPath!, controller.signal)
+        .then((entries) => {
+          if (!controller.signal.aborted) setSearchEntries(entries);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted)
+            setToast('Search could not load. Switch models to retry.');
+        });
     }, 250);
-    return () => clearTimeout(timer);
-  }, [activeModel.searchPath]);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeModel]);
 
   useEffect(() => {
-    if (!selectedTable || details[selectedTable.id]) return;
-    if (!selectedTable.detailPath) {
-      setDetails((current) => ({
-        ...current,
-        [selectedTable.id]: {
-          id: selectedTable.id,
-          name: selectedTable.name,
-          rowCount: selectedTable.rowCount ?? null,
-          processedAt: selectedTable.processedAt ?? null,
-          sourceObject: selectedTable.sourceObject,
-          sourceKind: selectedTable.sourceKind,
-          columns: selectedTable.columns ?? [],
-          measures: selectedTable.measures ?? [],
-          partitions: selectedTable.partitions ?? [],
-        },
-      }));
-      return;
-    }
+    if (!selectedTable?.detailPath || details[selectedTable.id]) return;
     const controller = new AbortController();
     loadTableDetail(selectedTable.detailPath, controller.signal)
-      .then((detail) =>
-        setDetails((current) => ({ ...current, [detail.id]: detail })),
-      )
-      .catch(() => {});
+      .then((detail) => {
+        if (!controller.signal.aborted)
+          setDetails((current) => ({ ...current, [detail.id]: detail }));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setDetailError('Table details could not load.');
+      });
     return () => controller.abort();
-  }, [details, selectedTable]);
+  }, [details, selectedTable, detailRetry]);
 
-  const searchResults = useMemo<SearchResult[]>(() => {
-    const text = query.trim().toLowerCase();
-    if (!text) return [];
-    const typeRank = { table: 0, measure: 1, column: 2 };
-    return searchEntries
-      .filter(
-        (entry) =>
-          (showHidden || !entry.hidden) && entry.normalizedName.includes(text),
-      )
-      .map((entry) => ({
-        ...entry,
-        score:
-          (entry.normalizedName === text
-            ? 0
-            : entry.normalizedName.startsWith(text)
-              ? 10
-              : 20) + typeRank[entry.type],
-      }))
-      .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
-      .slice(0, 8);
-  }, [query, searchEntries, showHidden]);
-  useEffect(() => setActiveSearchIndex(0), [query]);
+  const sampleSearch = useMemo(
+    () =>
+      activeModel.tables.flatMap((table) => [
+        {
+          type: 'table' as const,
+          name: table.name,
+          normalizedName: table.name.toLowerCase(),
+          tableId: table.id,
+          tableName: table.name,
+          hidden: !!table.hidden,
+        },
+        ...(table.columns ?? []).map((column) => ({
+          type: 'column' as const,
+          name: column.name,
+          normalizedName: column.name.toLowerCase(),
+          tableId: table.id,
+          tableName: table.name,
+          hidden: !!(table.hidden || column.hidden),
+        })),
+        ...(table.measures ?? []).map((measure) => ({
+          type: 'measure' as const,
+          name: measure.name,
+          normalizedName: measure.name.toLowerCase(),
+          tableId: table.id,
+          tableName: table.name,
+          hidden: !!(table.hidden || measure.hidden),
+        })),
+      ]),
+    [activeModel],
+  );
+  const searchResults = useMemo(
+    () =>
+      rankSearch(
+        activeModel.searchPath ? searchEntries : sampleSearch,
+        query,
+        showHidden,
+      ),
+    [query, searchEntries, showHidden, sampleSearch, activeModel.searchPath],
+  );
 
   const selectTable = (
     tableId: string,
@@ -384,7 +445,12 @@ export function ModelCatalog() {
           ...current.filter((item) => item !== query.trim()),
         ].slice(0, 4),
       );
+    setDetailError('');
+    if (activeModel.tables.find((table) => table.id === tableId)?.hidden)
+      setShowHidden(true);
     setSelectedId(tableId);
+    setSearchFocused(false);
+    setExpandedMeasureId('');
     setFocusedFieldName(fieldName ?? '');
     setQuery('');
     if (kind === 'measure') setPanelTab('measures');
@@ -397,23 +463,48 @@ export function ModelCatalog() {
   const selectModel = async (id: string) => {
     const option = modelOptions.find((item) => item.id === id);
     if (!option) return;
-    let graph = modelCache[id];
-    if (!graph) {
-      graph = await loadGraph(option);
+    modelRequestRef.current?.abort();
+    const controller = new AbortController();
+    modelRequestRef.current = controller;
+    try {
+      const graph =
+        modelCache[id] ?? (await loadGraph(option, controller.signal));
+      if (controller.signal.aborted) return;
       setModelCache((current) => ({ ...current, [id]: graph }));
+      setActiveModelId(id);
+      setSelectedId('');
+      setSearchEntries([]);
+      setDetails({});
+      setDaxCache({});
+      setExpandedMeasureId('');
+      setFocusedFieldName('');
+      setQuery('');
+      const url = new URL(location.href);
+      url.searchParams.set('model', id);
+      url.searchParams.delete('table');
+      history.replaceState({}, '', url);
+    } catch {
+      if (!controller.signal.aborted)
+        setToast('Model could not load. Select it again to retry.');
     }
-    setActiveModelId(id);
-    setSelectedId('');
-    setSearchEntries([]);
-    setDetails({});
   };
   const openMeasure = async (measure: TableDetail['measures'][number]) => {
     setExpandedMeasureId((current) =>
       current === measure.id ? '' : measure.id,
     );
-    if (!measure.daxPath || daxCache[selectedId]) return;
-    const expressions = await loadDax(measure.daxPath);
-    setDaxCache((current) => ({ ...current, [selectedId]: expressions }));
+    if (!measure.daxPath || daxCache[measure.daxPath]) return;
+    try {
+      const expressions = await loadDax(measure.daxPath);
+      setDaxCache((current) => ({
+        ...current,
+        [measure.daxPath!]: expressions,
+      }));
+    } catch {
+      setToast('DAX could not load. Click the measure to retry.');
+      setExpandedMeasureId((current) =>
+        current === measure.id ? '' : current,
+      );
+    }
   };
   const searchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
@@ -455,7 +546,11 @@ export function ModelCatalog() {
       )
     : [];
   const expression = expandedMeasureId
-    ? (daxCache[selectedId]?.[expandedMeasureId] ??
+    ? (daxCache[
+        selectedDetail?.measures.find(
+          (measure) => measure.id === expandedMeasureId,
+        )?.daxPath ?? ''
+      ]?.[expandedMeasureId] ??
       selectedDetail?.measures.find(
         (measure) => measure.id === expandedMeasureId,
       )?.expression)
@@ -488,15 +583,19 @@ export function ModelCatalog() {
         className="graph-canvas"
         aria-label="Interactive table relationship graph"
       >
-        <PremiumGraph
-          key={`${activeModelId}:${showHidden ? 'all' : 'visible'}`}
-          ref={graphRef}
-          tables={visibleTables}
-          links={visibleLinks}
-          selectedId={selectedId}
-          motionReduced={motionReduced}
-          onSelect={(id) => selectTable(id)}
-        />
+        {activeModelId && (
+          <PremiumGraph
+            key={activeModelId}
+            ref={graphRef}
+            tables={activeModel.tables}
+            links={activeModel.links}
+            showHidden={showHidden}
+            selectedId={selectedId}
+            motionReduced={motionReduced}
+            onSelect={(id) => selectTable(id)}
+            onClear={clearSelection}
+          />
+        )}
       </div>
       <header className="topbar">
         <div className="brand-mark">
@@ -532,17 +631,32 @@ export function ModelCatalog() {
           </select>
           <ChevronDown size={14} />
         </label>
-        <div className={`search-wrap ${searchFocused ? 'focused' : ''}`}>
+        <div
+          className={`search-wrap ${searchFocused ? 'focused' : ''}`}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={(event) => {
+            // Moving from the input to a result must not remove that result
+            // between pointer-down and click (or during keyboard navigation).
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            ) {
+              setSearchFocused(false);
+            }
+          }}
+        >
           <Search size={17} />
           <input
             ref={searchInputRef}
             value={query}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => window.setTimeout(() => setSearchFocused(false), 140)}
             onKeyDown={searchKeyDown}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setSearchFocused(true);
+              setActiveSearchIndex(0);
+            }}
             placeholder={
-              searchEntries.length
+              searchEntries.length || sampleSearch.length
                 ? 'Search tables, measures, columns'
                 : 'Preparing search…'
             }
@@ -604,7 +718,14 @@ export function ModelCatalog() {
             <div className="search-results recent-searches">
               <span className="search-group-label">Recent</span>
               {recentSearches.map((item) => (
-                <button key={item} onMouseDown={() => setQuery(item)}>
+                <button
+                  key={item}
+                  onClick={() => {
+                    setQuery(item);
+                    setActiveSearchIndex(0);
+                    searchInputRef.current?.focus();
+                  }}
+                >
                   <Search size={13} />
                   <span>{item}</span>
                 </button>
@@ -616,7 +737,11 @@ export function ModelCatalog() {
           <input
             type="checkbox"
             checked={showHidden}
-            onChange={(event) => setShowHidden(event.target.checked)}
+            onChange={(event) => {
+              setShowHidden(event.target.checked);
+              if (!event.target.checked && selectedTable?.hidden)
+                clearSelection();
+            }}
           />
           <EyeOff size={14} />
           Show hidden objects
@@ -643,7 +768,7 @@ export function ModelCatalog() {
         <button
           title={motionReduced ? 'Enable motion' : 'Reduce motion'}
           onClick={() => {
-            setMotionReduced((value) => !value);
+            setMotionReduced(!motionReduced);
             setToast(motionReduced ? 'Motion enabled' : 'Motion reduced');
           }}
         >
@@ -677,13 +802,25 @@ export function ModelCatalog() {
                 <span className="kind-chip hidden">hidden</span>
               )}
             </div>
-            <button onClick={() => setSelectedId('')}>
+            <button aria-label="Close table details" onClick={clearSelection}>
               <X size={18} />
             </button>
           </div>
           <h1>{selectedTable.name}</h1>
           {!selectedDetail ? (
-            <p className="empty-note">Loading table details…</p>
+            <div className="empty-note">
+              <output>{detailError || 'Loading table details...'}</output>
+              {detailError && (
+                <button
+                  onClick={() => {
+                    setDetailError('');
+                    setDetailRetry((value) => value + 1);
+                  }}
+                >
+                  Retry
+                </button>
+              )}
+            </div>
           ) : (
             <>
               <p className="source-line">
@@ -703,13 +840,13 @@ export function ModelCatalog() {
               </div>
               <div className="field-tabs">
                 <button
-                  aria-selected={panelTab === 'columns'}
+                  aria-pressed={panelTab === 'columns'}
                   onClick={() => setPanelTab('columns')}
                 >
                   Columns <span>{visibleColumns.length}</span>
                 </button>
                 <button
-                  aria-selected={panelTab === 'measures'}
+                  aria-pressed={panelTab === 'measures'}
                   onClick={() => setPanelTab('measures')}
                 >
                   Measures <span>{visibleMeasures.length}</span>
@@ -830,9 +967,19 @@ export function ModelCatalog() {
         </aside>
       )}
       {toast && (
-        <div className="toast" role="status">
+        <output className="toast">
           <Check size={14} />
           {toast}
+        </output>
+      )}
+      {loadError && (
+        <div className="loading-screen" role="alert">
+          <h1>Unable to open the snapshot</h1>
+          <p>{loadError}</p>
+          <button onClick={() => location.reload()}>Retry</button>
+          <button onClick={() => location.assign('?demo=1')}>
+            Explore sample data
+          </button>
         </div>
       )}
       {loading && (

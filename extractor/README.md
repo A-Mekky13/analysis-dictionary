@@ -12,4 +12,12 @@ The connection uses the Windows identity running the process. Do not place crede
 
 The extractor intentionally excludes connection strings, server names, complete SQL/M source queries, role filters, and gateway details. Row counts are currently emitted as unavailable rather than running potentially expensive model queries.
 
-Version 2 produces a lightweight graph file with precomputed coordinates, a compact search file, per-table detail files, and per-table DAX files. It stages outside the website directory and publishes the manifest last so extraction can safely run while the site is being developed.
+Version 2 produces a graph file with precomputed coordinates, a dictionary-encoded search file, per-table detail files, and DAX loaded on demand. DAX bundles above 128 KiB split into individual measure files.
+
+Extraction stages outside the website directory, copies into a new immutable generation, then atomically replaces the manifest. Empty extraction and staging failures preserve the last successful manifest. Existing snapshots remain readable; see `docs/snapshot-contract.md` for deployment order, caching and retention.
+
+Offline checks (no Analysis Services connection required), from the repository root:
+
+```powershell
+dotnet run --project tests/ExtractorChecks
+```

@@ -1,32 +1,151 @@
-import type { ModelSnapshot, SearchEntry, TableDetail, TableKind } from '@/lib/model-types';
+import type {
+  ModelSnapshot,
+  SearchEntry,
+  TableDetail,
+  TableKind,
+} from '@/lib/model-types';
 
-export type ModelOption = { id: string; name: string; graphPath: string; searchPath: string; tableCount: number; relationshipCount: number; source: 'extracted' | 'sample' };
+export type ModelOption = {
+  id: string;
+  name: string;
+  graphPath: string;
+  searchPath: string;
+  tableCount: number;
+  relationshipCount: number;
+  source: 'extracted' | 'sample';
+};
 type Manifest = { schemaVersion: number; models: ModelOption[] };
-type RawGraph = { schemaVersion: number; id: string; name: string; capturedAt: string; tables: Array<{ id: string; name: string; kind: TableKind; hidden: boolean; x: number; y: number; z: number; detailPath: string }>; relationships: Array<{ sourceTableId: string; targetTableId: string }> };
-type RawDetail = { schemaVersion: number; id: string; name: string; rowCount: number | null; latestProcessedAt: string | null; source: { objectName: string | null; kind: string | null } | null; columns: TableDetail['columns']; measures: TableDetail['measures']; partitions: Array<{ name: string; rowCount: number | null; processedAt: string | null }> };
+type RawGraph = {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  capturedAt: string;
+  tables: Array<{
+    id: string;
+    name: string;
+    kind: TableKind;
+    hidden: boolean;
+    x: number;
+    y: number;
+    z: number;
+    detailPath: string;
+  }>;
+  relationships: Array<{ sourceTableId: string; targetTableId: string }>;
+};
+type RawDetail = {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  rowCount: number | null;
+  latestProcessedAt: string | null;
+  source: { objectName: string | null; kind: string | null } | null;
+  columns: TableDetail['columns'];
+  measures: TableDetail['measures'];
+  partitions: Array<{
+    name: string;
+    rowCount: number | null;
+    processedAt: string | null;
+  }>;
+};
 
 const getJson = async <T>(path: string, signal?: AbortSignal): Promise<T> => {
-  const response = await fetch(`/data/${path.replace(/^\/+/, '')}`, { cache: 'no-store', signal });
-  if (!response.ok) throw new Error(`Snapshot request failed (${response.status})`);
-  return response.json() as Promise<T>;
+  const response = await fetch(`/data/${path.replace(/^\/+/, '')}`, {
+    cache: path.startsWith('snapshots/') ? 'force-cache' : 'no-cache',
+    signal,
+  });
+  if (!response.ok)
+    throw new Error(`Snapshot request failed (${response.status})`);
+  const value = await response.json();
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('schemaVersion' in value) ||
+    value.schemaVersion !== 2
+  )
+    throw new Error(
+      'Unsupported snapshot version. Run the version 2 extractor.',
+    );
+  return value as T;
 };
 
 export const loadModelOptions = async (signal?: AbortSignal) => {
   const manifest = await getJson<Manifest>('models.json', signal);
-  if (manifest.schemaVersion !== 2) throw new Error('Run the version 2 extractor');
-  return manifest.models.map(model => ({ ...model, source: 'extracted' as const }));
+  if (manifest.schemaVersion !== 2)
+    throw new Error('Run the version 2 extractor');
+  return manifest.models.map((model) => ({
+    ...model,
+    source: 'extracted' as const,
+  }));
 };
 
-export const loadGraph = async (option: ModelOption, signal?: AbortSignal): Promise<ModelSnapshot> => {
+export const loadGraph = async (
+  option: ModelOption,
+  signal?: AbortSignal,
+): Promise<ModelSnapshot> => {
   const raw = await getJson<RawGraph>(option.graphPath, signal);
-  return { id: raw.id, name: raw.name, capturedAt: raw.capturedAt, searchPath: option.searchPath, tables: raw.tables, links: raw.relationships.map(link => ({ source: link.sourceTableId, target: link.targetTableId })) };
+  return {
+    id: raw.id,
+    name: raw.name,
+    capturedAt: raw.capturedAt,
+    searchPath: option.searchPath,
+    tables: raw.tables,
+    links: raw.relationships.map((link) => ({
+      source: link.sourceTableId,
+      target: link.targetTableId,
+    })),
+  };
 };
 
-export const loadSearch = async (path: string, signal?: AbortSignal) => (await getJson<{ entries: SearchEntry[] }>(path, signal)).entries;
+type SearchFile = {
+  tables?: Array<{ id: string; name: string }>;
+  entries: Array<
+    | SearchEntry
+    | {
+        type: SearchEntry['type'];
+        name: string;
+        table: number;
+        hidden: boolean;
+      }
+  >;
+};
+export const loadSearch = async (
+  path: string,
+  signal?: AbortSignal,
+): Promise<SearchEntry[]> => {
+  const raw = await getJson<SearchFile>(path, signal);
+  return raw.entries.map((entry) => {
+    if ('tableId' in entry) return entry;
+    const table = raw.tables?.[entry.table];
+    if (!table) throw new Error('Invalid search table reference');
+    return {
+      type: entry.type,
+      name: entry.name,
+      normalizedName: entry.name.trim().toLowerCase(),
+      tableId: table.id,
+      tableName: table.name,
+      hidden: entry.hidden,
+    };
+  });
+};
 
-export const loadTableDetail = async (path: string, signal?: AbortSignal): Promise<TableDetail> => {
+export const loadTableDetail = async (
+  path: string,
+  signal?: AbortSignal,
+): Promise<TableDetail> => {
   const raw = await getJson<RawDetail>(path, signal);
-  return { id: raw.id, name: raw.name, rowCount: raw.rowCount, processedAt: raw.latestProcessedAt, sourceObject: raw.source?.objectName, sourceKind: raw.source?.kind, columns: raw.columns, measures: raw.measures, partitions: raw.partitions };
+  return {
+    id: raw.id,
+    name: raw.name,
+    rowCount: raw.rowCount,
+    processedAt: raw.latestProcessedAt,
+    sourceObject: raw.source?.objectName,
+    sourceKind: raw.source?.kind,
+    columns: raw.columns,
+    measures: raw.measures,
+    partitions: raw.partitions,
+  };
 };
 
-export const loadDax = async (path: string, signal?: AbortSignal) => (await getJson<{ expressions: Record<string, string> }>(path, signal)).expressions;
+export const loadDax = async (path: string, signal?: AbortSignal) =>
+  (await getJson<{ expressions: Record<string, string> }>(path, signal))
+    .expressions;

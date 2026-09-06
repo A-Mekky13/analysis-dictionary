@@ -9,6 +9,7 @@ import {
 } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { fitNeighborhood, transformGraphPoints } from '@/lib/graph-camera';
 import type { ModelLink, ModelTable } from '@/lib/model-types';
 
 export type PremiumGraphHandle = {
@@ -21,7 +22,9 @@ type Props = {
   links: ModelLink[];
   selectedId: string;
   motionReduced: boolean;
+  showHidden: boolean;
   onSelect: (id: string) => void;
+  onClear: () => void;
 };
 
 type Runtime = {
@@ -30,24 +33,40 @@ type Runtime = {
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
   nodes: THREE.InstancedMesh;
+  blurNodes: THREE.InstancedMesh;
+  graphRoot: THREE.Group;
+  graphContent: THREE.Group;
   selectedLinks: THREE.LineSegments;
   hoverLinks: THREE.LineSegments;
   particles: THREE.InstancedMesh;
   raycaster: THREE.Raycaster;
   pointer: THREE.Vector2;
   animation: number;
+  invalidate: () => void;
   hoveredId: string;
   hoverMix: number;
   hoverTarget: number;
+  focusMix: number;
+  focusTarget: number;
   pointerX: number;
   pointerY: number;
   navigating: boolean;
+  interacting: boolean;
+  framedId: string;
   navigationTimer: number;
   nodeStateKey: string;
   linkStateKey: string;
   pointerDown?: { x: number; y: number };
+  spinPointer?: { x: number; y: number };
+  dragStarted: boolean;
+  blurMaskId: string;
+  blurOrientationKey: string;
+  pendingFullFit: boolean;
+  clearFitFrame: number;
+  lastSelectedId: string;
   cameraTween?: {
     from: THREE.Vector3;
+    fromTarget: THREE.Vector3;
     to: THREE.Vector3;
     lookAt: THREE.Vector3;
     started: number;
@@ -61,7 +80,10 @@ const color = {
   backgroundStrong: new THREE.Color('#a8a8a2'),
   selected: new THREE.Color('#171716'),
   hovered: new THREE.Color('#3d3d39'),
-  related: new THREE.Color('#74746f'),
+  related: new THREE.Color('#494945'),
+  faded: new THREE.Color('#e9e9e5'),
+  fadedMid: new THREE.Color('#e4e4df'),
+  fadedStrong: new THREE.Color('#ddddD7'),
 };
 const unitMatrix = new THREE.Matrix4();
 const tempPosition = new THREE.Vector3();
@@ -91,7 +113,7 @@ function curvePoints(
 
 export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
   function PremiumGraph(
-    { tables, links, selectedId, motionReduced, onSelect },
+    { tables, links, selectedId, motionReduced, showHidden, onSelect, onClear },
     ref,
   ) {
     const hostRef = useRef<HTMLDivElement | null>(null);
@@ -102,57 +124,111 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       links,
       selectedId,
       motionReduced,
+      showHidden,
       onSelect,
+      onClear,
     });
     useEffect(() => {
-      propsRef.current = { tables, links, selectedId, motionReduced, onSelect };
-    }, [links, motionReduced, onSelect, selectedId, tables]);
+      propsRef.current = {
+        tables,
+        links,
+        selectedId,
+        motionReduced,
+        showHidden,
+        onSelect,
+        onClear,
+      };
+      runtimeRef.current?.invalidate();
+    }, [
+      links,
+      motionReduced,
+      onClear,
+      onSelect,
+      selectedId,
+      showHidden,
+      tables,
+    ]);
 
-    const fitView = useCallback(() => {
+    const fitView = useCallback((smooth = false) => {
       const runtime = runtimeRef.current;
-      const currentTables = propsRef.current.tables;
+      const currentTables = propsRef.current.tables.filter(
+        (table) => propsRef.current.showHidden || !table.hidden,
+      );
       if (!runtime || currentTables.length === 0) return;
-      const box = new THREE.Box3();
-      currentTables.forEach((table) =>
-        box.expandByPoint(
-          new THREE.Vector3(table.x ?? 0, table.y ?? 0, table.z ?? 0),
+      runtime.graphRoot.updateMatrixWorld(true);
+      const points = transformGraphPoints(
+        currentTables.map(
+          (table) =>
+            new THREE.Vector3(table.x ?? 0, table.y ?? 0, table.z ?? 0),
         ),
+        runtime.graphContent.matrixWorld,
       );
-      const sphere = box.getBoundingSphere(new THREE.Sphere());
-      const distance = Math.max(
-        210,
-        sphere.radius /
-          Math.tan(THREE.MathUtils.degToRad(runtime.camera.fov / 2)),
+      const fit = fitNeighborhood(
+        points,
+        runtime.camera.quaternion,
+        runtime.camera.fov,
+        hostRef.current?.clientWidth ?? 1,
+        hostRef.current?.clientHeight ?? 1,
       );
-      runtime.camera.position.set(
-        sphere.center.x,
-        sphere.center.y,
-        sphere.center.z + distance * 0.82,
-      );
-      runtime.controls.target.copy(sphere.center);
-      runtime.controls.update();
+      if (smooth) {
+        runtime.cameraTween = {
+          from: runtime.camera.position.clone(),
+          fromTarget: runtime.controls.target.clone(),
+          to: fit.position,
+          lookAt: fit.center,
+          started: performance.now(),
+          duration: propsRef.current.motionReduced ? 1 : 300,
+        };
+        runtime.invalidate();
+      } else {
+        runtime.camera.position.copy(fit.position);
+        runtime.cameraTween = undefined;
+        runtime.controls.target.copy(fit.center);
+        runtime.controls.update();
+      }
+      runtime.framedId = '';
     }, []);
 
     const focusNode = useCallback((id: string) => {
       const runtime = runtimeRef.current;
       const table = propsRef.current.tables.find((item) => item.id === id);
       if (!runtime || !table) return;
-      const lookAt = new THREE.Vector3(
-        table.x ?? 0,
-        table.y ?? 0,
-        table.z ?? 0,
+      runtime.graphRoot.updateMatrixWorld(true);
+      const current = propsRef.current;
+      const ids = new Set([id]);
+      for (const link of current.links) {
+        if (link.source === id) ids.add(link.target);
+        if (link.target === id) ids.add(link.source);
+      }
+      const points = transformGraphPoints(
+        current.tables
+          .filter(
+            (item) => ids.has(item.id) && (current.showHidden || !item.hidden),
+          )
+          .map(
+            (item) => new THREE.Vector3(item.x ?? 0, item.y ?? 0, item.z ?? 0),
+          ),
+        runtime.graphContent.matrixWorld,
       );
-      const direction = runtime.camera.position
-        .clone()
-        .sub(runtime.controls.target)
-        .normalize();
+      if (!points.length) return;
+      const host = hostRef.current!;
+      const fit = fitNeighborhood(
+        points,
+        runtime.camera.quaternion,
+        runtime.camera.fov,
+        host.clientWidth,
+        host.clientHeight,
+      );
+      runtime.framedId = id;
       runtime.cameraTween = {
         from: runtime.camera.position.clone(),
-        to: lookAt.clone().add(direction.multiplyScalar(270)),
-        lookAt,
+        fromTarget: runtime.controls.target.clone(),
+        to: fit.position,
+        lookAt: fit.center,
         started: performance.now(),
-        duration: propsRef.current.motionReduced ? 1 : 620,
+        duration: current.motionReduced ? 1 : 620,
       };
+      runtime.invalidate();
     }, []);
 
     useImperativeHandle(ref, () => ({ fitView, focusNode }));
@@ -175,41 +251,130 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
-      controls.dampingFactor = 0.085;
-      controls.rotateSpeed = 0.72;
+      controls.dampingFactor = 0.12;
+      controls.rotateSpeed = 1.0;
       controls.zoomSpeed = 0.85;
       controls.panSpeed = 0.65;
+      // Primary drag spins the model. Keeping the camera fixed makes the model
+      // center stable and keeps fits independent from the current spin.
+      controls.enableRotate = false;
+      controls.enablePan = false;
 
       const tableIndex = new Map(
         tables.map((table, index) => [table.id, index]),
       );
+      let visibilityKey: boolean | undefined;
+      let visibleLinks: typeof linkRecords = [];
       const degreeMap = new Map<string, number>();
       const adjacency = new Map<string, Set<string>>();
       const linkRecords = links.flatMap((link) => {
         const source = tables[tableIndex.get(endpointId(link.source)) ?? -1];
         const target = tables[tableIndex.get(endpointId(link.target)) ?? -1];
         if (!source || !target) return [];
-        degreeMap.set(source.id, (degreeMap.get(source.id) ?? 0) + 1);
-        degreeMap.set(target.id, (degreeMap.get(target.id) ?? 0) + 1);
-        if (!adjacency.has(source.id)) adjacency.set(source.id, new Set());
-        if (!adjacency.has(target.id)) adjacency.set(target.id, new Set());
-        adjacency.get(source.id)!.add(target.id);
-        adjacency.get(target.id)!.add(source.id);
-        return [{ sourceId: source.id, targetId: target.id }];
+        return [
+          {
+            sourceId: source.id,
+            targetId: target.id,
+            sourceIndex: tableIndex.get(source.id)!,
+            targetIndex: tableIndex.get(target.id)!,
+          },
+        ];
       });
       const displayPositions = tables.map(
         (table) => new THREE.Vector3(table.x ?? 0, table.y ?? 0, table.z ?? 0),
       );
+      const modelBounds = new THREE.Box3().setFromPoints(displayPositions);
+      const modelPivot = modelBounds.getCenter(new THREE.Vector3());
+      const graphRoot = new THREE.Group();
+      const graphContent = new THREE.Group();
+      graphRoot.position.copy(modelPivot);
+      graphContent.position.copy(modelPivot).multiplyScalar(-1);
+      graphRoot.add(graphContent);
+      scene.add(graphRoot);
 
       const geometry = new THREE.SphereGeometry(1, 12, 10);
-      const material = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+      const matcapCanvas = document.createElement('canvas');
+      matcapCanvas.width = matcapCanvas.height = 96;
+      const matcapContext = matcapCanvas.getContext('2d')!;
+      const matcapGradient = matcapContext.createRadialGradient(
+        30,
+        23,
+        3,
+        51,
+        54,
+        64,
+      );
+      matcapGradient.addColorStop(0, '#fbfbf7');
+      matcapGradient.addColorStop(0.45, '#d0d0c9');
+      matcapGradient.addColorStop(1, '#777772');
+      matcapContext.fillStyle = matcapGradient;
+      matcapContext.fillRect(0, 0, 96, 96);
+      const matcapTexture = new THREE.CanvasTexture(matcapCanvas);
+      matcapTexture.colorSpace = THREE.SRGBColorSpace;
+      const material = new THREE.MeshMatcapMaterial({
+        color: '#ffffff',
+        matcap: matcapTexture,
+        transparent: true,
+        depthWrite: true,
+      });
       const nodes = new THREE.InstancedMesh(
         geometry,
         material,
         Math.max(1, tables.length),
       );
       nodes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      scene.add(nodes);
+      graphContent.add(nodes);
+      // Draw the active neighborhood above the pale context so foreground context
+      // spheres cannot obscure the objects being inspected. Picking still uses nodes.
+      const emphasisMaterial = new THREE.MeshMatcapMaterial({
+        color: '#ffffff',
+        matcap: matcapTexture,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const emphasisNodes = new THREE.InstancedMesh(
+        geometry,
+        emphasisMaterial,
+        Math.max(1, tables.length),
+      );
+      emphasisNodes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      emphasisNodes.frustumCulled = false;
+      emphasisNodes.renderOrder = 1;
+      emphasisNodes.count = 0;
+      graphContent.add(emphasisNodes);
+      const blurCanvas = document.createElement('canvas');
+      blurCanvas.width = blurCanvas.height = 96;
+      const blurContext = blurCanvas.getContext('2d')!;
+      const blurGradient = blurContext.createRadialGradient(
+        48,
+        48,
+        4,
+        48,
+        48,
+        45,
+      );
+      blurGradient.addColorStop(0, 'rgba(120,120,115,0.48)');
+      blurGradient.addColorStop(0.52, 'rgba(172,172,166,0.28)');
+      blurGradient.addColorStop(1, 'rgba(230,230,225,0)');
+      blurContext.fillStyle = blurGradient;
+      blurContext.fillRect(0, 0, 96, 96);
+      const blurTexture = new THREE.CanvasTexture(blurCanvas);
+      const blurMaterial = new THREE.MeshBasicMaterial({
+        map: blurTexture,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        depthTest: true,
+      });
+      const blurNodes = new THREE.InstancedMesh(
+        new THREE.PlaneGeometry(1, 1),
+        blurMaterial,
+        Math.max(1, tables.length),
+      );
+      blurNodes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      blurNodes.count = 0;
+      blurNodes.frustumCulled = false;
+      graphContent.add(blurNodes);
       const selectedLinks = new THREE.LineSegments(
         new THREE.BufferGeometry(),
         new THREE.LineBasicMaterial({
@@ -226,7 +391,17 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           opacity: 0.62,
         }),
       );
-      scene.add(selectedLinks, hoverLinks);
+      for (const line of [selectedLinks, hoverLinks]) {
+        const positions = new THREE.BufferAttribute(
+          new Float32Array(Math.max(1, links.length) * 7 * 6),
+          3,
+        );
+        positions.setUsage(THREE.DynamicDrawUsage);
+        line.geometry.setAttribute('position', positions);
+        line.geometry.setDrawRange(0, 0);
+        line.frustumCulled = false;
+      }
+      graphContent.add(selectedLinks, hoverLinks);
       const particleGeometry = new THREE.SphereGeometry(1, 6, 5);
       const particleMaterial = new THREE.MeshBasicMaterial({
         color: '#41413e',
@@ -238,35 +413,92 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       );
       particles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       particles.count = 0;
-      scene.add(particles);
+      particles.frustumCulled = false;
+      graphContent.add(particles);
 
+      // Opt-in DOM diagnostics for repeatable production verification; no UI overlay.
+      const profiling =
+        new URLSearchParams(location.search).get('profile') === '1';
+      const stats = {
+        frames: 0,
+        labelDraws: 0,
+        curveBuilds: 0,
+        picks: 0,
+        labelRasters: 0,
+        neighborhoodTotal: 0,
+        neighborhoodOnScreen: 0,
+        labelsPlaced: 0,
+        labelIds: [] as string[],
+      };
+      if (profiling) host.dataset.rendererId = String(performance.now());
+      const labelCache = new Map<
+        string,
+        { canvas: HTMLCanvasElement; width: number; height: number }
+      >();
+      let labelsDirty = true;
+      let projectionDirty = true;
+      let pointerDirty = false;
+      let disposed = false;
+      let width = host.clientWidth,
+        height = host.clientHeight;
+      const ctx = labelCanvas.getContext('2d');
+      const projected = tables.map((table) => ({
+        table,
+        x: 0,
+        y: 0,
+        distance: Infinity,
+        depth: 1,
+        visible: true,
+        radius: 0,
+      }));
+      let particleCurves: THREE.Vector3[][] = [];
+      const requestFrame = () => {
+        if (!disposed && !document.hidden && !runtime.animation)
+          runtime.animation = requestAnimationFrame(renderFrame);
+      };
       const runtime: Runtime = {
         renderer,
         scene,
         camera,
         controls,
         nodes,
+        blurNodes,
+        graphRoot,
+        graphContent,
         selectedLinks,
         hoverLinks,
         particles,
         raycaster: new THREE.Raycaster(),
         pointer: new THREE.Vector2(),
         animation: 0,
+        invalidate: requestFrame,
         hoveredId: '',
         hoverMix: 0,
         hoverTarget: 0,
+        focusMix: propsRef.current.selectedId ? 1 : 0,
+        focusTarget: propsRef.current.selectedId ? 1 : 0,
         pointerX: -9999,
         pointerY: -9999,
         navigating: false,
+        interacting: false,
+        framedId: '',
         navigationTimer: 0,
         nodeStateKey: '',
         linkStateKey: '',
+        lastSelectedId: propsRef.current.selectedId,
+        dragStarted: false,
+        blurMaskId: propsRef.current.selectedId,
+        blurOrientationKey: '',
+        pendingFullFit: false,
+        clearFitFrame: 0,
       };
       runtimeRef.current = runtime;
 
       const resize = () => {
-        const width = host.clientWidth,
-          height = host.clientHeight;
+        width = host.clientWidth;
+        height = host.clientHeight;
+        labelCache.clear();
+        renderer.setPixelRatio(window.devicePixelRatio);
         renderer.setSize(width, height, false);
         camera.aspect = width / Math.max(1, height);
         camera.updateProjectionMatrix();
@@ -274,19 +506,41 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         labelCanvas.height = Math.round(height * window.devicePixelRatio);
         labelCanvas.style.width = `${width}px`;
         labelCanvas.style.height = `${height}px`;
+        projectionDirty = labelsDirty = true;
+        if (runtime.framedId) focusNode(runtime.framedId);
+        requestFrame();
       };
-      resize();
       const observer = new ResizeObserver(resize);
-      observer.observe(host);
-      fitView();
 
       const markNavigation = () => {
         runtime.navigating = true;
+        projectionDirty = labelsDirty = true;
+        requestFrame();
         window.clearTimeout(runtime.navigationTimer);
         runtime.navigationTimer = window.setTimeout(() => {
+          if (runtime.interacting) return;
           runtime.navigating = false;
+          pointerDirty = runtime.pointerX >= 0;
+          requestFrame();
         }, 140);
       };
+      const startNavigation = () => {
+        runtime.interacting = true;
+        runtime.cameraTween = undefined;
+        runtime.framedId = '';
+        runtime.pendingFullFit = false;
+        cancelAnimationFrame(runtime.clearFitFrame);
+        runtime.hoveredId = '';
+        runtime.hoverTarget = runtime.hoverMix = 0;
+        pointerDirty = false;
+        markNavigation();
+      };
+      const endNavigation = () => {
+        runtime.interacting = false;
+        markNavigation();
+      };
+      controls.addEventListener('start', startNavigation);
+      controls.addEventListener('end', endNavigation);
       controls.addEventListener('change', markNavigation);
 
       const pointerMove = (event: PointerEvent) => {
@@ -297,37 +551,138 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           (runtime.pointerX / rect.width) * 2 - 1,
           -(runtime.pointerY / rect.height) * 2 + 1,
         );
+        pointerDirty = !runtime.navigating;
+        if (
+          runtime.spinPointer &&
+          runtime.pointerDown &&
+          Math.hypot(
+            event.clientX - runtime.pointerDown.x,
+            event.clientY - runtime.pointerDown.y,
+          ) >= 5 &&
+          event.buttons & 1
+        ) {
+          if (!runtime.dragStarted) {
+            runtime.dragStarted = true;
+            runtime.interacting = true;
+            runtime.navigating = true;
+            runtime.hoveredId = '';
+            runtime.hoverTarget = runtime.hoverMix = 0;
+            runtime.cameraTween = undefined;
+            runtime.pendingFullFit = false;
+            cancelAnimationFrame(runtime.clearFitFrame);
+          }
+          const dx = event.clientX - runtime.spinPointer.x;
+          const dy = event.clientY - runtime.spinPointer.y;
+          if (dx || dy) {
+            const up = new THREE.Vector3(0, 1, 0);
+            const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
+              camera.quaternion,
+            );
+            graphRoot.rotateOnWorldAxis(up, -dx * 0.006);
+            graphRoot.rotateOnWorldAxis(right, -dy * 0.006);
+            runtime.spinPointer = { x: event.clientX, y: event.clientY };
+            projectionDirty = labelsDirty = true;
+            pointerDirty = false;
+          }
+        }
+        if (!runtime.navigating) labelsDirty = true;
+        requestFrame();
+      };
+      const pick = () => {
+        pointerDirty = false;
+        stats.picks++;
+        camera.updateMatrixWorld();
+        graphRoot.updateMatrixWorld(true);
+        nodes.updateMatrixWorld();
         runtime.raycaster.setFromCamera(runtime.pointer, camera);
-        const hit = runtime.raycaster.intersectObject(nodes, false)[0];
+        const hits = runtime.raycaster
+          .intersectObject(nodes, false)
+          .filter(
+            (hit) =>
+              hit.instanceId !== undefined &&
+              (propsRef.current.showHidden || !tables[hit.instanceId].hidden),
+          );
+        const selection = propsRef.current.selectedId;
+        // Match the emphasis draw order: background context cannot steal a pick
+        // from a highlighted node visible in front of it.
+        const hit =
+          hits.find((hit) => tables[hit.instanceId!].id === selection) ??
+          hits.find((hit) =>
+            adjacency.get(selection)?.has(tables[hit.instanceId!].id),
+          ) ??
+          hits[0];
         const next =
-          hit?.instanceId === undefined
-            ? ''
-            : (propsRef.current.tables[hit.instanceId]?.id ?? '');
+          hit?.instanceId === undefined ? '' : tables[hit.instanceId].id;
         if (next !== runtime.hoveredId) {
           runtime.hoveredId = next;
           runtime.hoverTarget = next ? 1 : 0;
+          labelsDirty = true;
         }
       };
       const pointerLeave = () => {
         runtime.hoveredId = '';
         runtime.hoverTarget = 0;
         runtime.pointerX = -9999;
+        pointerDirty = false;
+        labelsDirty = true;
+        requestFrame();
       };
       const click = () => {
         if (runtime.hoveredId) propsRef.current.onSelect(runtime.hoveredId);
+        else if (propsRef.current.selectedId) propsRef.current.onClear();
       };
       const pointerDown = (event: PointerEvent) => {
         runtime.pointerDown = { x: event.clientX, y: event.clientY };
+        if (event.button === 0) {
+          runtime.dragStarted = false;
+          runtime.cameraTween = undefined;
+          runtime.framedId = '';
+          runtime.pendingFullFit = false;
+          cancelAnimationFrame(runtime.clearFitFrame);
+          runtime.spinPointer = { x: event.clientX, y: event.clientY };
+          renderer.domElement.setPointerCapture(event.pointerId);
+        }
       };
       const pointerUp = (event: PointerEvent) => {
         const start = runtime.pointerDown;
+        const dragged = runtime.dragStarted;
         runtime.pointerDown = undefined;
+        runtime.spinPointer = undefined;
+        if (renderer.domElement.hasPointerCapture(event.pointerId))
+          renderer.domElement.releasePointerCapture(event.pointerId);
+        if (dragged) {
+          runtime.dragStarted = false;
+          runtime.interacting = false;
+          runtime.navigating = true;
+          window.clearTimeout(runtime.navigationTimer);
+          runtime.navigationTimer = window.setTimeout(() => {
+            runtime.navigating = false;
+            pointerDirty = runtime.pointerX >= 0;
+            requestFrame();
+          }, 140);
+          requestFrame();
+          return;
+        }
         if (
           start &&
+          event.button === 0 &&
           Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5
-        )
+        ) {
+          pointerMove(event);
+          pick();
           click();
+        }
       };
+      const pointerCancel = (event: PointerEvent) => {
+        const dragged = runtime.dragStarted;
+        runtime.pointerDown = undefined;
+        runtime.spinPointer = undefined;
+        runtime.dragStarted = false;
+        if (renderer.domElement.hasPointerCapture(event.pointerId))
+          renderer.domElement.releasePointerCapture(event.pointerId);
+        if (dragged) endNavigation();
+      };
+      renderer.domElement.addEventListener('pointercancel', pointerCancel);
       renderer.domElement.addEventListener('pointermove', pointerMove);
       renderer.domElement.addEventListener('pointerleave', pointerLeave);
       renderer.domElement.addEventListener('pointerdown', pointerDown);
@@ -338,8 +693,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         line: THREE.LineSegments,
         steps: number,
       ) => {
-        const positions: number[] = [];
-        linkRecords.forEach((link) => {
+        const positions = line.geometry.getAttribute(
+          'position',
+        ) as THREE.BufferAttribute;
+        let offset = 0;
+        visibleLinks.forEach((link) => {
           if (
             !activeId ||
             (link.sourceId !== activeId && link.targetId !== activeId)
@@ -354,28 +712,167 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             steps,
           );
           for (let index = 0; index < points.length - 1; index++) {
-            positions.push(
-              ...points[index].toArray(),
-              ...points[index + 1].toArray(),
-            );
+            const a = points[index],
+              b = points[index + 1];
+            positions.setXYZ(offset++, a.x, a.y, a.z);
+            positions.setXYZ(offset++, b.x, b.y, b.z);
           }
         });
-        line.geometry.setAttribute(
-          'position',
-          new THREE.Float32BufferAttribute(positions, 3),
-        );
-        line.geometry.computeBoundingSphere();
+        line.geometry.setDrawRange(0, offset);
+        positions.clearUpdateRanges();
+        if (offset) positions.addUpdateRange(0, offset * 3);
+        positions.needsUpdate = true;
       };
 
       const labelFont = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+      const getLabel = (
+        name: string,
+        kind: 'selected' | 'related' | 'hover' | 'near',
+      ) => {
+        const ratio = window.devicePixelRatio;
+        const key = `${ratio}:${kind}:${name}`;
+        const cached = labelCache.get(key);
+        if (cached) return cached;
+        const fontSize = kind === 'selected' ? 16 : kind === 'near' ? 11 : 13;
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d')!;
+        const font = `${kind === 'selected' ? 700 : 600} ${fontSize}px ${labelFont}`;
+        context.font = font;
+        // Wrap long names rather than shrinking the text or widening past the viewport.
+        const words = name.split(/(?<=[ _-])/);
+        const lines: string[] = [];
+        let line = '';
+        for (const word of words) {
+          for (const character of word) {
+            if (context.measureText(line + character).width > 260 && line) {
+              lines.push(line.trim());
+              line = '';
+            }
+            line += character;
+          }
+        }
+        if (line) lines.push(line.trim());
+        if (!lines.length) lines.push(name);
+        const labelWidth =
+          Math.ceil(
+            Math.max(...lines.map((text) => context.measureText(text).width)),
+          ) + 18;
+        const labelHeight = lines.length * (fontSize + 3) + 12;
+        canvas.width = Math.ceil(labelWidth * ratio);
+        canvas.height = Math.ceil(labelHeight * ratio);
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+        context.fillStyle = kind === 'selected' ? '#222220' : '#f7f7f3';
+        context.strokeStyle = kind === 'selected' ? '#222220' : '#c6c6bf';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.roundRect(0.5, 0.5, labelWidth - 1, labelHeight - 1, 5);
+        context.fill();
+        context.stroke();
+        context.font = font;
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        context.fillStyle = kind === 'selected' ? '#fafaf6' : '#333330';
+        lines.forEach((text, index) =>
+          context.fillText(
+            text,
+            labelWidth / 2,
+            6 + (index + 0.5) * (fontSize + 3),
+          ),
+        );
+        const label = { canvas, width: labelWidth, height: labelHeight };
+        // Bounded cache, reset on model or pixel-ratio changes.
+        if (labelCache.size >= 512)
+          labelCache.delete(labelCache.keys().next().value!);
+        labelCache.set(key, label);
+        stats.labelRasters++;
+        return label;
+      };
+
+      const updateBlurBillboards = () => {
+        const maskId = runtime.blurMaskId;
+        if (!maskId) {
+          blurNodes.count = 0;
+          return;
+        }
+        graphRoot.updateMatrixWorld(true);
+        const localBillboard = new THREE.Quaternion()
+          .copy(graphRoot.quaternion)
+          .invert()
+          .multiply(camera.quaternion);
+        let count = 0;
+        currentTablesForBlur().forEach(({ table, index }) => {
+          const degree = degreeMap.get(table.id) ?? 0;
+          const size = 3.2 + Math.min(2.5, Math.sqrt(degree) * 0.72);
+          tempScale.setScalar(size * 5.2);
+          unitMatrix.compose(
+            displayPositions[index],
+            localBillboard,
+            tempScale,
+          );
+          blurNodes.setMatrixAt(count++, unitMatrix);
+        });
+        blurNodes.count = count;
+        blurNodes.instanceMatrix.needsUpdate = true;
+      };
+      const currentTablesForBlur = () =>
+        tables
+          .map((table, index) => ({ table, index }))
+          .filter(
+            ({ table }) =>
+              (propsRef.current.showHidden || !table.hidden) &&
+              table.id !== runtime.blurMaskId &&
+              !adjacency.get(runtime.blurMaskId)?.has(table.id),
+          );
 
       const renderFrame = (time: number) => {
-        runtime.animation = requestAnimationFrame(renderFrame);
-        controls.update();
+        runtime.animation = 0;
+        if (document.hidden) return;
+        const frameStarted = profiling ? performance.now() : 0;
+        stats.frames++;
+        const cameraChanged = controls.update();
+        if (cameraChanged) projectionDirty = labelsDirty = true;
+        if (pointerDirty && !runtime.navigating) pick();
         runtime.hoverMix +=
           (runtime.hoverTarget - runtime.hoverMix) *
           (propsRef.current.motionReduced ? 1 : 0.12);
+        if (Math.abs(runtime.hoverTarget - runtime.hoverMix) < 0.001)
+          runtime.hoverMix = runtime.hoverTarget;
+        const current = propsRef.current;
+        runtime.focusTarget = current.selectedId ? 1 : 0;
+        runtime.focusMix +=
+          (runtime.focusTarget - runtime.focusMix) *
+          (current.motionReduced ? 1 : 0.16);
+        if (Math.abs(runtime.focusTarget - runtime.focusMix) < 0.001)
+          runtime.focusMix = runtime.focusTarget;
+        if (current.selectedId !== runtime.lastSelectedId) {
+          cancelAnimationFrame(runtime.clearFitFrame);
+          if (current.selectedId) {
+            runtime.blurMaskId = current.selectedId;
+            runtime.pendingFullFit = false;
+          } else if (runtime.lastSelectedId) {
+            // Wait one paint for the panel-closed viewport, then frame only if
+            // no new selection or manual interaction has superseded the clear.
+            runtime.pendingFullFit = true;
+            runtime.clearFitFrame = requestAnimationFrame(() => {
+              runtime.clearFitFrame = 0;
+              if (
+                runtime.pendingFullFit &&
+                !runtime.interacting &&
+                !propsRef.current.selectedId
+              ) {
+                runtime.pendingFullFit = false;
+                fitView(true);
+              }
+            });
+          }
+          runtime.lastSelectedId = current.selectedId;
+        }
+        if (!current.selectedId && runtime.focusMix === 0) {
+          runtime.blurMaskId = '';
+          blurNodes.count = 0;
+        }
         if (runtime.cameraTween) {
+          projectionDirty = labelsDirty = true;
           const t = Math.min(
             1,
             (time - runtime.cameraTween.started) / runtime.cameraTween.duration,
@@ -386,26 +883,63 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             runtime.cameraTween.to,
             eased,
           );
-          controls.target.lerp(runtime.cameraTween.lookAt, 0.2);
-          if (t >= 1) runtime.cameraTween = undefined;
+          controls.target.lerpVectors(
+            runtime.cameraTween.fromTarget,
+            runtime.cameraTween.lookAt,
+            eased,
+          );
+          if (t >= 1) {
+            controls.target.copy(runtime.cameraTween.lookAt);
+            runtime.cameraTween = undefined;
+          }
+          controls.update();
         }
 
-        const current = propsRef.current;
-        const neighbors = new Set<string>([
-          ...(adjacency.get(current.selectedId) ?? []),
-          ...(adjacency.get(runtime.hoveredId) ?? []),
-        ]);
+        if (visibilityKey !== current.showHidden) {
+          visibilityKey = current.showHidden;
+          visibleLinks = linkRecords.filter(
+            (link) =>
+              current.showHidden ||
+              (!tables[link.sourceIndex].hidden &&
+                !tables[link.targetIndex].hidden),
+          );
+          adjacency.clear();
+          degreeMap.clear();
+          for (const link of visibleLinks) {
+            for (const [id, other] of [
+              [link.sourceId, link.targetId],
+              [link.targetId, link.sourceId],
+            ]) {
+              degreeMap.set(id, (degreeMap.get(id) ?? 0) + 1);
+              if (!adjacency.has(id)) adjacency.set(id, new Set());
+              adjacency.get(id)!.add(other);
+            }
+          }
+          if (
+            !current.showHidden &&
+            tables[tableIndex.get(runtime.hoveredId) ?? -1]?.hidden
+          ) {
+            runtime.hoveredId = '';
+            runtime.hoverTarget = 0;
+          }
+        }
         const hoveredIndex = tableIndex.get(runtime.hoveredId);
         const hovered =
           hoveredIndex === undefined
             ? undefined
             : displayPositions[hoveredIndex];
-        const nodeStateKey = `${current.selectedId}:${runtime.hoveredId}:${runtime.navigating}:${runtime.hoverMix.toFixed(3)}`;
-        if (nodeStateKey !== runtime.nodeStateKey) {
+        const nodeStateKey = `${current.showHidden}:${current.selectedId}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}:${runtime.focusMix.toFixed(3)}`;
+        const nodesChanged = nodeStateKey !== runtime.nodeStateKey;
+        if (nodesChanged) {
+          projectionDirty = labelsDirty = true;
+          let emphasisCount = 0;
           current.tables.forEach((table, index) => {
             const selected = table.id === current.selectedId;
             const hover = table.id === runtime.hoveredId;
-            const related = neighbors.has(table.id);
+            const related =
+              (adjacency.get(current.selectedId)?.has(table.id) ?? false) ||
+              (!current.selectedId &&
+                (adjacency.get(runtime.hoveredId)?.has(table.id) ?? false));
             tempPosition.set(table.x ?? 0, table.y ?? 0, table.z ?? 0);
             if (hovered && related && !runtime.navigating) {
               tempPosition.lerp(hovered, 0.085 * runtime.hoverMix);
@@ -415,9 +949,36 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             const size =
               (selected ? 5.8 : hover ? 5 : 3.2) +
               Math.min(2.5, Math.sqrt(degree) * 0.72);
-            tempScale.setScalar(size);
+            tempScale.setScalar(current.showHidden || !table.hidden ? size : 0);
             unitMatrix.compose(tempPosition, tempQuaternion, tempScale);
             nodes.setMatrixAt(index, unitMatrix);
+            if (
+              !selected &&
+              (hover || related) &&
+              (current.showHidden || !table.hidden)
+            ) {
+              emphasisNodes.setMatrixAt(emphasisCount, unitMatrix);
+              emphasisNodes.setColorAt(
+                emphasisCount++,
+                selected
+                  ? color.selected
+                  : hover
+                    ? color.hovered
+                    : color.related,
+              );
+            }
+            const base =
+              degree >= 5
+                ? color.backgroundStrong
+                : degree >= 2
+                  ? color.backgroundMid
+                  : color.background;
+            const defocused =
+              degree >= 5
+                ? color.fadedStrong
+                : degree >= 2
+                  ? color.fadedMid
+                  : color.faded;
             nodes.setColorAt(
               index,
               selected
@@ -426,54 +987,82 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
                   ? color.hovered
                   : related
                     ? color.related
-                    : degree >= 5
-                      ? color.backgroundStrong
-                      : degree >= 2
-                        ? color.backgroundMid
-                        : color.background,
+                    : current.selectedId
+                      ? base.clone().lerp(defocused, runtime.focusMix)
+                      : base,
             );
           });
+          const selectedIndex = tableIndex.get(current.selectedId);
+          if (
+            selectedIndex !== undefined &&
+            (current.showHidden || !tables[selectedIndex].hidden)
+          ) {
+            nodes.getMatrixAt(selectedIndex, unitMatrix);
+            emphasisNodes.setMatrixAt(emphasisCount, unitMatrix);
+            emphasisNodes.setColorAt(emphasisCount++, color.selected);
+          }
+          emphasisNodes.count = emphasisCount;
+          emphasisNodes.instanceMatrix.needsUpdate = true;
+          if (emphasisNodes.instanceColor)
+            emphasisNodes.instanceColor.needsUpdate = true;
           nodes.count = current.tables.length;
           nodes.instanceMatrix.needsUpdate = true;
           if (nodes.instanceColor) nodes.instanceColor.needsUpdate = true;
+          nodes.computeBoundingSphere();
           runtime.nodeStateKey = nodeStateKey;
         }
 
-        const linkStateKey = `${current.selectedId}:${runtime.hoveredId}:${runtime.navigating}:${runtime.hoverMix.toFixed(2)}`;
+        const blurOrientationKey = `${runtime.blurMaskId}:${graphRoot.quaternion
+          .toArray()
+          .map((value) => value.toFixed(4))
+          .join(',')}:${camera.quaternion
+          .toArray()
+          .map((value) => value.toFixed(4))
+          .join(',')}`;
+        if (nodesChanged || blurOrientationKey !== runtime.blurOrientationKey) {
+          updateBlurBillboards();
+          runtime.blurOrientationKey = blurOrientationKey;
+        }
+        blurMaterial.opacity = 0.82 * runtime.focusMix;
+        material.opacity = 1 - runtime.focusMix;
+        // Invisible context must not occlude the blur pass. Once restored to
+        // idle opacity it resumes normal depth behavior for dense overviews.
+        material.depthWrite = runtime.focusMix < 0.001;
+
+        // Curves live in graph space. Spin and defocus opacity must not rebuild
+        // their buffers; only topology and hover displacement affect them.
+        const linkStateKey = `${current.showHidden}:${current.selectedId}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`;
         if (linkStateKey !== runtime.linkStateKey) {
-          buildLinks(
-            current.selectedId,
-            selectedLinks,
-            runtime.navigating ? 2 : 7,
-          );
+          stats.curveBuilds++;
+          buildLinks(current.selectedId, selectedLinks, 7);
           buildLinks(
             runtime.hoveredId !== current.selectedId ? runtime.hoveredId : '',
             hoverLinks,
-            runtime.navigating ? 2 : 6,
+            6,
           );
+          particleCurves = visibleLinks
+            .filter(
+              (link) =>
+                (current.selectedId &&
+                  (link.sourceId === current.selectedId ||
+                    link.targetId === current.selectedId)) ||
+                (runtime.hoveredId &&
+                  (link.sourceId === runtime.hoveredId ||
+                    link.targetId === runtime.hoveredId)),
+            )
+            .map((link) =>
+              curvePoints(
+                displayPositions[link.sourceIndex],
+                displayPositions[link.targetIndex],
+                12,
+              ),
+            );
           runtime.linkStateKey = linkStateKey;
         }
 
         let particleIndex = 0;
         if (!current.motionReduced && !runtime.navigating) {
-          const activeIds = [current.selectedId, runtime.hoveredId].filter(
-            Boolean,
-          );
-          linkRecords.forEach((link) => {
-            if (
-              !activeIds.some(
-                (id) => link.sourceId === id || link.targetId === id,
-              )
-            )
-              return;
-            const sourceIndex = tableIndex.get(link.sourceId);
-            const targetIndex = tableIndex.get(link.targetId);
-            if (sourceIndex === undefined || targetIndex === undefined) return;
-            const points = curvePoints(
-              displayPositions[sourceIndex],
-              displayPositions[targetIndex],
-              12,
-            );
+          particleCurves.forEach((points) => {
             for (let p = 0; p < 2; p++) {
               const phase =
                 ((time * 0.00016 + p * 0.5 + particleIndex * 0.07) % 1) *
@@ -492,10 +1081,12 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           });
         }
         particles.count = particleIndex;
-        particles.instanceMatrix.needsUpdate = true;
+        if (particleIndex) particles.instanceMatrix.needsUpdate = true;
 
-        const ctx = labelCanvas.getContext('2d');
-        if (ctx) {
+        if (ctx && labelsDirty) {
+          stats.labelDraws++;
+          labelsDirty = false;
+          camera.updateMatrixWorld();
           const ratio = window.devicePixelRatio;
           ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
           ctx.clearRect(
@@ -504,62 +1095,270 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             labelCanvas.width / ratio,
             labelCanvas.height / ratio,
           );
-          const projected = current.tables.map((table, index) => {
-            const pos = tempPosition
-              .copy(displayPositions[index])
-              .project(camera);
-            return {
-              table,
-              x: ((pos.x + 1) * host.clientWidth) / 2,
-              y: ((-pos.y + 1) * host.clientHeight) / 2,
-              distance: Math.hypot(
-                ((pos.x + 1) * host.clientWidth) / 2 - runtime.pointerX,
-                ((-pos.y + 1) * host.clientHeight) / 2 - runtime.pointerY,
-              ),
-            };
-          });
-          const labelIds = new Set<string>(
-            [current.selectedId, runtime.hoveredId, ...neighbors].filter(
-              Boolean,
-            ),
+          const focalPixels =
+            height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+          for (let index = 0; index < projected.length; index++) {
+            const item = projected[index];
+            if (projectionDirty) {
+              const view = graphContent
+                .localToWorld(tempPosition.copy(displayPositions[index]))
+                .applyMatrix4(camera.matrixWorldInverse);
+              item.depth = -view.z;
+              const pos = view.applyMatrix4(camera.projectionMatrix);
+              item.x = ((pos.x + 1) * width) / 2;
+              item.y = ((-pos.y + 1) * height) / 2;
+              item.visible =
+                item.depth > 0 &&
+                pos.z >= -1 &&
+                pos.z <= 1 &&
+                item.x >= 0 &&
+                item.x <= width &&
+                item.y >= 0 &&
+                item.y <= height;
+              const degree = degreeMap.get(item.table.id) ?? 0;
+              const radius =
+                (item.table.id === current.selectedId
+                  ? 5.8
+                  : item.table.id === runtime.hoveredId
+                    ? 5
+                    : 3.2) + Math.min(2.5, Math.sqrt(degree) * 0.72);
+              item.radius = (radius * focalPixels) / Math.max(1, item.depth);
+            }
+            item.distance = Math.hypot(
+              item.x - runtime.pointerX,
+              item.y - runtime.pointerY,
+            );
+          }
+          projectionDirty = false;
+          const selectedNeighbors = adjacency.get(current.selectedId);
+          if (profiling) {
+            const neighborhood = projected.filter(
+              (item) =>
+                (current.showHidden || !item.table.hidden) &&
+                (item.table.id === current.selectedId ||
+                  selectedNeighbors?.has(item.table.id)),
+            );
+            stats.neighborhoodTotal = neighborhood.length;
+            stats.neighborhoodOnScreen = neighborhood.filter(
+              (item) => item.visible,
+            ).length;
+            stats.labelsPlaced = 0;
+            stats.labelIds = [];
+          }
+          const hoverRelativeIds = new Set(
+            !current.selectedId && !runtime.navigating
+              ? projected
+                  .filter(
+                    (item) =>
+                      item.visible &&
+                      (current.showHidden || !item.table.hidden) &&
+                      adjacency.get(runtime.hoveredId)?.has(item.table.id),
+                  )
+                  .sort((a, b) => a.distance - b.distance)
+                  .slice(0, 12)
+                  .map((item) => item.table.id)
+              : [],
           );
-          projected
-            .filter((item) => item.distance < 170)
-            .sort((a, b) => a.distance - b.distance)
-            .slice(0, 15)
-            .forEach((item) => labelIds.add(item.table.id));
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          projected
-            .filter((item) => labelIds.has(item.table.id))
-            .forEach(({ table, x, y }) => {
-              const emphasis =
-                table.id === current.selectedId ||
-                table.id === runtime.hoveredId;
-              ctx.font = `${emphasis ? 600 : 500} ${emphasis ? 12 : 10}px ${labelFont}`;
-              ctx.lineWidth = emphasis ? 4 : 3;
-              ctx.strokeStyle = emphasis ? '#222220' : '#f3f3f0';
-              ctx.fillStyle = emphasis ? '#f7f7f3' : '#595954';
-              ctx.strokeText(table.name.toUpperCase(), x, y);
-              ctx.fillText(table.name.toUpperCase(), x, y);
+          const candidates = projected
+            .filter(
+              (item) =>
+                item.visible &&
+                (current.showHidden || !item.table.hidden) &&
+                (item.table.id === current.selectedId ||
+                  item.table.id === runtime.hoveredId ||
+                  selectedNeighbors?.has(item.table.id) ||
+                  (!current.selectedId && hoverRelativeIds.has(item.table.id))),
+            )
+            .sort((a, b) => {
+              const priority = (id: string) =>
+                id === current.selectedId
+                  ? 0
+                  : id === runtime.hoveredId
+                    ? 1
+                    : selectedNeighbors?.has(id)
+                      ? 2
+                      : 3;
+              return (
+                priority(a.table.id) - priority(b.table.id) ||
+                a.table.id.localeCompare(b.table.id)
+              );
             });
+          type Rect = { x: number; y: number; width: number; height: number };
+          const placed: Rect[] = [];
+          // Keep graph labels away from the model/search controls and header.
+          const controlsElement = host
+            .closest('main')
+            ?.querySelector('.control-stack');
+          if (controlsElement) {
+            const bounds = controlsElement.getBoundingClientRect();
+            const origin = host.getBoundingClientRect();
+            placed.push({
+              x: bounds.left - origin.left - 8,
+              y: bounds.top - origin.top - 8,
+              width: bounds.width + 16,
+              height: bounds.height + 16,
+            });
+          }
+          const overlaps = (a: Rect, b: Rect) =>
+            a.x < b.x + b.width + 5 &&
+            a.x + a.width + 5 > b.x &&
+            a.y < b.y + b.height + 5 &&
+            a.y + a.height + 5 > b.y;
+          for (const item of candidates) {
+            const selected = item.table.id === current.selectedId;
+            const hover = item.table.id === runtime.hoveredId;
+            const label = getLabel(
+              item.table.name,
+              selected
+                ? 'selected'
+                : hover
+                  ? 'hover'
+                  : selectedNeighbors?.has(item.table.id) ||
+                      hoverRelativeIds.has(item.table.id)
+                    ? 'related'
+                    : 'near',
+            );
+            let position: Rect | undefined;
+            const gap = item.radius + 9;
+            for (const extra of [0, 25, 50]) {
+              const options = [
+                {
+                  x: item.x - label.width / 2,
+                  y: item.y - gap - label.height - extra,
+                },
+                { x: item.x - label.width / 2, y: item.y + gap + extra },
+                { x: item.x + gap + extra, y: item.y - label.height / 2 },
+                {
+                  x: item.x - gap - label.width - extra,
+                  y: item.y - label.height / 2,
+                },
+              ];
+              for (const option of options) {
+                const rect = {
+                  ...option,
+                  width: label.width,
+                  height: label.height,
+                };
+                if (
+                  rect.x >= 8 &&
+                  rect.y >= 80 &&
+                  rect.x + rect.width <= width - 8 &&
+                  rect.y + rect.height <= height - 50 &&
+                  !placed.some((other) => overlaps(rect, other))
+                ) {
+                  position = rect;
+                  break;
+                }
+              }
+              if (position) break;
+            }
+            // Selection and direct hover always have a readable label, even in dense neighborhoods.
+            if (!position && (selected || hover))
+              position = {
+                x: Math.max(
+                  8,
+                  Math.min(width - label.width - 8, item.x - label.width / 2),
+                ),
+                y: Math.max(
+                  80,
+                  Math.min(height - label.height - 50, item.y + gap),
+                ),
+                width: label.width,
+                height: label.height,
+              };
+            if (!position) continue;
+            placed.push(position);
+            stats.labelsPlaced++;
+            if (profiling) stats.labelIds.push(item.table.id);
+            const anchorX = Math.max(
+              position.x,
+              Math.min(position.x + position.width, item.x),
+            );
+            const anchorY = Math.max(
+              position.y,
+              Math.min(position.y + position.height, item.y),
+            );
+            ctx.strokeStyle = selected ? '#333330' : '#8c8c84';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(item.x, item.y);
+            ctx.lineTo(anchorX, anchorY);
+            ctx.stroke();
+            ctx.drawImage(
+              label.canvas,
+              position.x,
+              position.y,
+              label.width,
+              label.height,
+            );
+          }
         }
         renderer.render(scene, camera);
+        if (profiling) {
+          host.dataset.graphStats = JSON.stringify({
+            ...stats,
+            lastFrameMs: performance.now() - frameStarted,
+            particles: particleIndex,
+            calls: renderer.info.render.calls,
+            camera: camera.position.toArray(),
+            target: controls.target.toArray(),
+            rootQuaternion: graphRoot.quaternion.toArray(),
+            rootPivot: graphRoot.position.toArray(),
+            spinning: Boolean(runtime.spinPointer),
+            geometries: renderer.info.memory.geometries,
+          });
+        }
+        if (
+          cameraChanged ||
+          runtime.cameraTween ||
+          runtime.hoverMix !== runtime.hoverTarget ||
+          runtime.focusMix !== runtime.focusTarget ||
+          particleIndex > 0
+        )
+          requestFrame();
       };
-      runtime.animation = requestAnimationFrame(renderFrame);
+      const visibilityChange = () => {
+        if (document.hidden) {
+          cancelAnimationFrame(runtime.animation);
+          runtime.animation = 0;
+        } else {
+          projectionDirty = labelsDirty = true;
+          requestFrame();
+        }
+      };
+      document.addEventListener('visibilitychange', visibilityChange);
+      resize();
+      observer.observe(host);
+      fitView();
+      requestFrame();
 
       return () => {
+        disposed = true;
+        document.removeEventListener('visibilitychange', visibilityChange);
         cancelAnimationFrame(runtime.animation);
+        cancelAnimationFrame(runtime.clearFitFrame);
         window.clearTimeout(runtime.navigationTimer);
         observer.disconnect();
+        controls.removeEventListener('start', startNavigation);
+        controls.removeEventListener('end', endNavigation);
         controls.removeEventListener('change', markNavigation);
         controls.dispose();
+        renderer.domElement.removeEventListener('pointercancel', pointerCancel);
         renderer.domElement.removeEventListener('pointermove', pointerMove);
         renderer.domElement.removeEventListener('pointerleave', pointerLeave);
         renderer.domElement.removeEventListener('pointerdown', pointerDown);
         renderer.domElement.removeEventListener('pointerup', pointerUp);
+        emphasisNodes.dispose();
+        emphasisMaterial.dispose();
+        blurNodes.dispose();
+        (blurNodes.geometry as THREE.BufferGeometry).dispose();
+        blurMaterial.dispose();
+        blurTexture.dispose();
+        nodes.dispose();
+        particles.dispose();
         geometry.dispose();
         material.dispose();
+        matcapTexture.dispose();
         selectedLinks.geometry.dispose();
         (selectedLinks.material as THREE.Material).dispose();
         hoverLinks.geometry.dispose();
@@ -570,11 +1369,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         renderer.domElement.remove();
         runtimeRef.current = null;
       };
-    }, [fitView, links, tables]);
+    }, [fitView, focusNode, links, tables]);
 
     useEffect(() => {
       if (selectedId) focusNode(selectedId);
-    }, [focusNode, selectedId]);
+    }, [focusNode, selectedId, showHidden]);
 
     return (
       <div ref={hostRef} className="premium-graph">
