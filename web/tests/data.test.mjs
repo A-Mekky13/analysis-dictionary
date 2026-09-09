@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { rankSearch } from '../lib/search.ts';
 import { loadModelOptions, loadSearch, loadDax } from '../lib/model-loader.ts';
+import {
+  clampVirtualScroll,
+  isCurrentFieldReveal,
+  matchesIndependentWords,
+  resolveVirtualScroll,
+  sortPartitions,
+} from '../lib/catalog-utils.ts';
 
 test('bounded search preserves ranking and hidden filtering over a large index', () => {
   const entries = Array.from({ length: 12000 }, (_, i) => ({
@@ -39,6 +46,40 @@ test('bounded search preserves ranking and hidden filtering over a large index',
       assert.deepEqual(rankSearch(entries, query, showHidden), expected);
     }
   }
+});
+
+test('search matches every multiword token independent of order and prefers prefixes', () => {
+  const entries = [
+    {
+      type: 'table',
+      name: 'Cash Total Revenue',
+      normalizedName: 'cash total revenue',
+      tableId: 'a',
+      tableName: 'A',
+    },
+    {
+      type: 'table',
+      name: 'Revenue Cash',
+      normalizedName: 'revenue cash',
+      tableId: 'b',
+      tableName: 'B',
+    },
+    {
+      type: 'table',
+      name: 'Forecast Cashflow Revenue',
+      normalizedName: 'forecast cashflow revenue',
+      tableId: 'c',
+      tableName: 'C',
+    },
+  ];
+  assert.deepEqual(
+    rankSearch(entries, 'revenue cash', true).map(({ name }) => name),
+    ['Revenue Cash', 'Cash Total Revenue', 'Forecast Cashflow Revenue'],
+  );
+  assert.deepEqual(
+    rankSearch(entries, 'cash rev', true).map(({ name }) => name),
+    ['Cash Total Revenue', 'Forecast Cashflow Revenue', 'Revenue Cash'],
+  );
 });
 
 test('loader revalidates mutable snapshots and caches immutable generations', async (t) => {
@@ -99,4 +140,68 @@ test('compact search expands table references and preserves legacy entries', asy
     Response.json({ schemaVersion: 2, entries: [expected] }),
   );
   assert.deepEqual(await loadSearch('models/old/search.json'), [expected]);
+});
+
+test('local field filtering matches independent words without preserving word order', () => {
+  assert.equal(matchesIndependentWords('Gross Revenue Amount', 'amount gross'), true);
+  assert.equal(matchesIndependentWords('Gross Revenue Amount', 'gross margin'), false);
+  assert.equal(matchesIndependentWords('Gross Revenue Amount', '  revenue  '), true);
+});
+
+test('partition sorting uses raw values, preserves zero, and leaves missing values last', () => {
+  const partitions = [
+    { name: 'Unknown', rowCount: null, processedAt: null },
+    { name: 'Zero', rowCount: 0, processedAt: '2026-01-03T00:00:00Z' },
+    { name: 'Large', rowCount: 1200, processedAt: '2026-01-01T00:00:00Z' },
+  ];
+  assert.deepEqual(
+    sortPartitions(partitions, 'rowCount', 'asc').map((item) => item.name),
+    ['Zero', 'Large', 'Unknown'],
+  );
+  assert.deepEqual(
+    sortPartitions(partitions, 'processedAt', 'desc').map((item) => item.name),
+    ['Zero', 'Large', 'Unknown'],
+  );
+});
+
+test('virtualized field scrolling clamps stale offsets and can mount a reveal target', () => {
+  assert.equal(clampVirtualScroll(4200, 105, 42, 224), 4186);
+  assert.equal(clampVirtualScroll(4200, 101, 42, 224), 4018);
+  assert.equal(clampVirtualScroll(2400, 140, 42, 224, 0), 0);
+  assert.equal(clampVirtualScroll(0, 140, 42, 224, 999), 5656);
+});
+
+test('a virtual-list reveal does not relock ordinary manual scrolling', () => {
+  const dimensions = {
+    itemCount: 140,
+    rowHeight: 42,
+    viewportHeight: 224,
+  };
+  const revealed = resolveVirtualScroll({
+    ...dimensions,
+    scrollTop: 3100,
+    revealIndex: 0,
+    shouldReveal: true,
+  });
+  assert.equal(revealed, 0);
+  const manuallyScrolled = resolveVirtualScroll({
+    ...dimensions,
+    scrollTop: 1680,
+    revealIndex: 0,
+    shouldReveal: false,
+  });
+  assert.equal(manuallyScrolled, 1680);
+  const repeatedReveal = resolveVirtualScroll({
+    ...dimensions,
+    scrollTop: manuallyScrolled,
+    revealIndex: 0,
+    shouldReveal: true,
+  });
+  assert.equal(repeatedReveal, 0);
+});
+
+test('field reveal proceeds only for the selected table', () => {
+  assert.equal(isCurrentFieldReveal('sales', 'sales', 'sales'), true);
+  assert.equal(isCurrentFieldReveal('sales', 'sales', 'customers'), false);
+  assert.equal(isCurrentFieldReveal(undefined, 'sales', 'sales'), false);
 });

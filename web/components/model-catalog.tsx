@@ -2,6 +2,7 @@
 
 import {
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -14,7 +15,7 @@ import {
   Check,
   ChevronDown,
   CircleDot,
-  Clipboard,
+  Copy,
   Columns3,
   Database,
   EyeOff,
@@ -45,6 +46,15 @@ import {
 } from '@/components/premium-graph';
 
 import { rankSearch } from '@/lib/search';
+import {
+  clampVirtualScroll,
+  isCurrentFieldReveal,
+  matchesIndependentWords,
+  resolveVirtualScroll,
+  sortPartitions,
+  type PartitionSort,
+  type SortDirection,
+} from '@/lib/catalog-utils';
 
 const emptyModel: ModelSnapshot = {
   id: '',
@@ -73,15 +83,47 @@ const formatDate = (value: string | null) =>
         hour: '2-digit',
         minute: '2-digit',
       }).format(new Date(value));
+const formatSnapshotDate = (value: string) =>
+  new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Africa/Cairo',
+  }).format(new Date(value));
 
 function Highlight({ text, query }: { text: string; query: string }) {
-  const index = text.toLowerCase().indexOf(query.toLowerCase());
-  if (!query || index < 0) return <>{text}</>;
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return <>{text}</>;
+
+  const ranges: Array<[number, number]> = [];
+  for (const token of tokens) {
+    let start = text.toLowerCase().indexOf(token);
+    while (start >= 0) {
+      ranges.push([start, start + token.length]);
+      start = text.toLowerCase().indexOf(token, start + token.length);
+    }
+  }
+  if (!ranges.length) return <>{text}</>;
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = ranges.reduce<Array<[number, number]>>((result, range) => {
+    const previous = result[result.length - 1];
+    if (previous && range[0] <= previous[1])
+      previous[1] = Math.max(previous[1], range[1]);
+    else result.push([...range]);
+    return result;
+  }, []);
   return (
     <>
-      {text.slice(0, index)}
-      <mark>{text.slice(index, index + query.length)}</mark>
-      {text.slice(index + query.length)}
+      {merged.map(([start, end], index) => (
+        <Fragment key={`${start}-${end}`}>
+          {index === 0 && text.slice(0, start)}
+          {index > 0 && text.slice(merged[index - 1][1], start)}
+          <mark>{text.slice(start, end)}</mark>
+          {index === merged.length - 1 && text.slice(end)}
+        </Fragment>
+      ))}
     </>
   );
 }
@@ -117,13 +159,62 @@ function VirtualRows<T>({
   items,
   render,
   threshold = 100,
+  resetKey,
+  scrollToIndex,
+  revealKey,
 }: {
   items: T[];
   render: (item: T, index: number) => ReactNode;
   threshold?: number;
+  resetKey?: string;
+  scrollToIndex?: number;
+  revealKey?: number;
 }) {
   const [scrollTop, setScrollTop] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const scrollTopRef = useRef(0);
+  const previousRevealKeyRef = useRef<number | undefined>(undefined);
   const rowHeight = 42;
+  const viewportHeight = 224;
+  useEffect(() => {
+    const nextScrollTop = clampVirtualScroll(
+      scrollTopRef.current,
+      items.length,
+      rowHeight,
+      viewportHeight,
+    );
+    const frame = requestAnimationFrame(() => {
+      if (listRef.current) listRef.current.scrollTop = nextScrollTop;
+      scrollTopRef.current = nextScrollTop;
+      setScrollTop((current) =>
+        current === nextScrollTop ? current : nextScrollTop,
+      );
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [items.length, resetKey]);
+  useEffect(() => {
+    if (
+      revealKey === undefined ||
+      revealKey === previousRevealKeyRef.current ||
+      scrollToIndex === undefined
+    )
+      return;
+    previousRevealKeyRef.current = revealKey;
+    const nextScrollTop = resolveVirtualScroll({
+      scrollTop: scrollTopRef.current,
+      itemCount: items.length,
+      rowHeight,
+      viewportHeight,
+      revealIndex: scrollToIndex,
+      shouldReveal: true,
+    });
+    const frame = requestAnimationFrame(() => {
+      if (listRef.current) listRef.current.scrollTop = nextScrollTop;
+      scrollTopRef.current = nextScrollTop;
+      setScrollTop(nextScrollTop);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [items.length, revealKey, scrollToIndex]);
   if (items.length <= threshold)
     return (
       <>
@@ -136,8 +227,12 @@ function VirtualRows<T>({
   const end = Math.min(items.length, start + 18);
   return (
     <div
+      ref={listRef}
       className="virtual-list"
-      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      onScroll={(event) => {
+        scrollTopRef.current = event.currentTarget.scrollTop;
+        setScrollTop(event.currentTarget.scrollTop);
+      }}
     >
       <div style={{ height: items.length * rowHeight, position: 'relative' }}>
         {items.slice(start, end).map((item, offset) => (
@@ -169,6 +264,13 @@ const serverMotionPreference = () => false;
 export function ModelCatalog() {
   const graphRef = useRef<PremiumGraphHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedIdRef = useRef('');
+  const pendingRevealRef = useRef<
+    { tableId: string; type: 'column' | 'measure'; name: string } | undefined
+  >(undefined);
+  const revealedFieldRef = useRef<HTMLElement | null>(null);
+  const expandedDaxTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const daxDialogRef = useRef<HTMLDialogElement | null>(null);
   const loadStartedRef = useRef(0);
   const modelRequestRef = useRef<AbortController | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -193,16 +295,25 @@ export function ModelCatalog() {
   const [panelTab, setPanelTab] = useState<'columns' | 'measures'>('columns');
   const [expandedMeasureId, setExpandedMeasureId] = useState('');
   const [focusedFieldName, setFocusedFieldName] = useState('');
+  const [fieldRevealVersion, setFieldRevealVersion] = useState(0);
+  const [fieldFilter, setFieldFilter] = useState('');
   const [showPartitions, setShowPartitions] = useState(false);
+  const [partitionSort, setPartitionSort] =
+    useState<PartitionSort>('processedAt');
+  const [partitionDirection, setPartitionDirection] =
+    useState<SortDirection>('desc');
+  const [showAllConnected, setShowAllConnected] = useState(false);
+  const [expandedDaxDialog, setExpandedDaxDialog] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingPhase, setLoadingPhase] = useState('Loading model index');
   const [loadingProgress, setLoadingProgress] = useState(12);
   const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [dataMode, setDataMode] = useState<'extracted' | 'sample'>('extracted');
-  const [copiedMeasureId, setCopiedMeasureId] = useState('');
   const [toast, setToast] = useState('');
   const [infoOpen, setInfoOpen] = useState(false);
-  const [motionOverride, setMotionReduced] = useState<boolean | null>(null);
+  // The graph is motion-forward by default; users can still explicitly reduce
+  // motion with the existing control.
+  const [motionOverride, setMotionReduced] = useState<boolean | null>(false);
   const systemMotionReduced = useSyncExternalStore(
     subscribeMotion,
     getMotionPreference,
@@ -257,16 +368,18 @@ export function ModelCatalog() {
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
+        if (expandedDaxDialog) return;
         searchInputRef.current?.focus();
       }
       if (event.key === 'Escape') {
+        if (expandedDaxDialog) return;
         setQuery('');
         searchInputRef.current?.blur();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [expandedDaxDialog]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 2200);
@@ -381,19 +494,28 @@ export function ModelCatalog() {
   }, [activeModel]);
 
   useEffect(() => {
-    if (!selectedTable?.detailPath || details[selectedTable.id]) return;
-    const controller = new AbortController();
-    loadTableDetail(selectedTable.detailPath, controller.signal)
-      .then((detail) => {
-        if (!controller.signal.aborted)
-          setDetails((current) => ({ ...current, [detail.id]: detail }));
-      })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setDetailError('Table details could not load.');
-      });
-    return () => controller.abort();
-  }, [details, selectedTable, detailRetry]);
+    if (!expandedDaxDialog) return;
+    const dialog = daxDialogRef.current;
+    if (!dialog) return;
+    const closeDialog = () => setExpandedDaxDialog(false);
+    const cancelDialog = (event: Event) => {
+      event.preventDefault();
+      dialog.close();
+    };
+    const closeOnBackdrop = (event: MouseEvent) => {
+      if (event.target === dialog) dialog.close();
+    };
+    dialog.addEventListener('close', closeDialog);
+    dialog.addEventListener('cancel', cancelDialog);
+    dialog.addEventListener('click', closeOnBackdrop);
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      dialog.removeEventListener('close', closeDialog);
+      dialog.removeEventListener('cancel', cancelDialog);
+      dialog.removeEventListener('click', closeOnBackdrop);
+      if (dialog.open) dialog.close();
+    };
+  }, [expandedDaxDialog]);
 
   const sampleSearch = useMemo(
     () =>
@@ -450,10 +572,40 @@ export function ModelCatalog() {
     setDetailError('');
     if (activeModel.tables.find((table) => table.id === tableId)?.hidden)
       setShowHidden(true);
+    selectedIdRef.current = tableId;
     setSelectedId(tableId);
     setSearchFocused(false);
     setExpandedMeasureId('');
+    setExpandedDaxDialog(false);
     setFocusedFieldName(fieldName ?? '');
+    setFieldFilter('');
+    if (kind === 'column' || kind === 'measure')
+      setFieldRevealVersion((current) => current + 1);
+    pendingRevealRef.current =
+      kind === 'column' || kind === 'measure'
+        ? { tableId, type: kind, name: fieldName ?? '' }
+        : undefined;
+    const table = activeModel.tables.find((item) => item.id === tableId);
+    if (kind === 'column' || kind === 'measure') {
+      const detail =
+        details[tableId] ??
+        (table && !table.detailPath
+          ? {
+              id: table.id,
+              name: table.name,
+              rowCount: table.rowCount ?? null,
+              processedAt: table.processedAt ?? null,
+              sourceObject: table.sourceObject,
+              sourceKind: table.sourceKind,
+              columns: table.columns ?? [],
+              measures: table.measures ?? [],
+              partitions: table.partitions ?? [],
+            }
+          : undefined);
+      if (detail) requestAnimationFrame(() => revealPendingField(detail));
+    }
+    setShowAllConnected(false);
+    setShowPartitions(false);
     setQuery('');
     if (kind === 'measure') setPanelTab('measures');
     if (kind === 'column') setPanelTab('columns');
@@ -474,12 +626,18 @@ export function ModelCatalog() {
       if (controller.signal.aborted) return;
       setModelCache((current) => ({ ...current, [id]: graph }));
       setActiveModelId(id);
+      selectedIdRef.current = '';
       setSelectedId('');
       setSearchEntries([]);
       setDetails({});
       setDaxCache({});
       setExpandedMeasureId('');
+      setExpandedDaxDialog(false);
       setFocusedFieldName('');
+      setFieldFilter('');
+      pendingRevealRef.current = undefined;
+      setShowAllConnected(false);
+      setShowPartitions(false);
       setQuery('');
       const url = new URL(location.href);
       url.searchParams.set('model', id);
@@ -490,9 +648,12 @@ export function ModelCatalog() {
         setToast('Model could not load. Select it again to retry.');
     }
   };
-  const openMeasure = async (measure: TableDetail['measures'][number]) => {
+  const openMeasure = useCallback(async (
+    measure: TableDetail['measures'][number],
+    forceOpen = false,
+  ) => {
     setExpandedMeasureId((current) =>
-      current === measure.id ? '' : measure.id,
+      forceOpen ? measure.id : current === measure.id ? '' : measure.id,
     );
     if (!measure.daxPath || daxCache[measure.daxPath]) return;
     try {
@@ -507,7 +668,50 @@ export function ModelCatalog() {
         current === measure.id ? '' : current,
       );
     }
-  };
+  }, [daxCache]);
+  const revealPendingField = useCallback((detail: TableDetail) => {
+    const pending = pendingRevealRef.current;
+    if (
+      !pending ||
+      !isCurrentFieldReveal(
+        pending.tableId,
+        detail.id,
+        selectedIdRef.current,
+      )
+    )
+      return;
+    if (pending.type === 'measure') {
+      const measure = detail.measures.find((item) => item.name === pending.name);
+      if (!measure) return;
+      setFieldFilter('');
+      setPanelTab('measures');
+      setFocusedFieldName(measure.name);
+      void openMeasure(measure, true);
+    } else {
+      const column = detail.columns.find((item) => item.name === pending.name);
+      if (!column) return;
+      setFieldFilter('');
+      setPanelTab('columns');
+      setFocusedFieldName(column.name);
+    }
+    pendingRevealRef.current = undefined;
+  }, [openMeasure]);
+  useEffect(() => {
+    if (!selectedTable?.detailPath || details[selectedTable.id]) return;
+    const controller = new AbortController();
+    loadTableDetail(selectedTable.detailPath, controller.signal)
+      .then((detail) => {
+        if (!controller.signal.aborted) {
+          setDetails((current) => ({ ...current, [detail.id]: detail }));
+          requestAnimationFrame(() => revealPendingField(detail));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setDetailError('Table details could not load.');
+      });
+    return () => controller.abort();
+  }, [details, detailRetry, revealPendingField, selectedTable]);
   const searchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -529,6 +733,9 @@ export function ModelCatalog() {
   const connectedTables = activeModel.tables.filter((table) =>
     selectedNeighbors.has(table.id),
   );
+  const displayedConnectedTables = showAllConnected
+    ? connectedTables
+    : connectedTables.slice(0, 12);
   const prioritizeField = <T extends { name: string }>(items: T[]) =>
     focusedFieldName
       ? [...items].sort(
@@ -539,37 +746,93 @@ export function ModelCatalog() {
       : items;
   const visibleColumns = selectedDetail
     ? prioritizeField(
-        selectedDetail.columns.filter((item) => showHidden || !item.hidden),
+        selectedDetail.columns.filter(
+          (item) =>
+            (showHidden || !item.hidden) &&
+            matchesIndependentWords(item.name, fieldFilter),
+        ),
       )
     : [];
   const visibleMeasures = selectedDetail
     ? prioritizeField(
-        selectedDetail.measures.filter((item) => showHidden || !item.hidden),
+        selectedDetail.measures.filter(
+          (item) =>
+            (showHidden || !item.hidden) &&
+            matchesIndependentWords(item.name, fieldFilter),
+        ),
       )
     : [];
-  const expression = expandedMeasureId
-    ? (daxCache[
-        selectedDetail?.measures.find(
-          (measure) => measure.id === expandedMeasureId,
-        )?.daxPath ?? ''
-      ]?.[expandedMeasureId] ??
-      selectedDetail?.measures.find(
-        (measure) => measure.id === expandedMeasureId,
-      )?.expression)
+  const fieldListResetKey = `${selectedId}:${panelTab}:${fieldFilter}:${showHidden}`;
+  const setRevealedField = useCallback((node: HTMLElement | null) => {
+    revealedFieldRef.current = node;
+    if (!node || !fieldRevealVersion) return;
+    requestAnimationFrame(() => node.scrollIntoView({ block: 'center' }));
+  }, [fieldRevealVersion]);
+  const expandedMeasure = selectedDetail?.measures.find(
+    (measure) => measure.id === expandedMeasureId,
+  );
+  const expression = expandedMeasure
+    ? (daxCache[expandedMeasure.daxPath ?? '']?.[expandedMeasureId] ??
+      expandedMeasure.expression)
     : '';
+  const sortedPartitions = selectedDetail
+    ? sortPartitions(
+        selectedDetail.partitions,
+        partitionSort,
+        partitionDirection,
+      )
+    : [];
+  const copyText = async (value: string, label: string) => {
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      }
+    } catch {
+      // Plain HTTP contexts commonly reject Clipboard API access; try the
+      // selection-based fallback before surfacing a failure.
+    }
+    if (!copied) {
+      const textarea = document.createElement('textarea');
+      textarea.value = value;
+      textarea.setAttribute('readonly', '');
+      textarea.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        copied = (
+          document as unknown as { execCommand: (command: string) => boolean }
+        ).execCommand('copy');
+      } finally {
+        textarea.remove();
+      }
+    }
+    setToast(copied ? `${label} copied` : `Could not copy ${label.toLowerCase()}`);
+    return copied;
+  };
   const copyDax = async () => {
-    if (!expression) return;
-    await navigator.clipboard.writeText(expression);
-    setCopiedMeasureId(expandedMeasureId);
-    setToast('DAX copied');
-    window.setTimeout(() => setCopiedMeasureId(''), 1600);
+    if (!expression || !expandedMeasure) return;
+    const measureDefinition = `${expandedMeasure.name} :=\n${expression}`;
+    await copyText(measureDefinition, 'Measure');
+  };
+  const changePartitionSort = (sort: PartitionSort) => {
+    if (sort === partitionSort)
+      setPartitionDirection((current) => (current === 'asc' ? 'desc' : 'asc'));
+    else {
+      setPartitionSort(sort);
+      setPartitionDirection(sort === 'name' ? 'asc' : 'desc');
+    }
   };
   const fitView = () => {
     graphRef.current?.fitView();
     setToast('Model fitted to view');
   };
   const clearSelection = () => {
+    selectedIdRef.current = '';
     setSelectedId('');
+    pendingRevealRef.current = undefined;
+    setExpandedDaxDialog(false);
     const url = new URL(location.href);
     url.searchParams.delete('table');
     history.replaceState({}, '', url);
@@ -749,13 +1012,11 @@ export function ModelCatalog() {
           Show hidden objects
         </label>
       </section>
-      <div className="graph-hint">
-        <span>DRAG TO ROTATE</span>
-        <i />
-        <span>SCROLL TO ZOOM</span>
-        <i />
-        <span>HOVER TO EXPLORE</span>
-      </div>
+      {activeModel.capturedAt && (
+        <span className="snapshot-timestamp" title={activeModel.capturedAt}>
+          Extracted {formatSnapshotDate(activeModel.capturedAt)}
+        </span>
+      )}
       <div className="canvas-tools" aria-label="Graph view controls">
         <button title="Fit model" onClick={fitView}>
           <Maximize2 size={16} />
@@ -808,7 +1069,7 @@ export function ModelCatalog() {
               <X size={18} />
             </button>
           </div>
-          <h1>{selectedTable.name}</h1>
+          <h1 title={selectedTable.name}>{selectedTable.name}</h1>
           {!selectedDetail ? (
             <div className="empty-note">
               <output>{detailError || 'Loading table details...'}</output>
@@ -827,8 +1088,20 @@ export function ModelCatalog() {
             <>
               <p className="source-line">
                 <Database size={14} />
-                <span>{selectedDetail.sourceKind ?? 'SOURCE'}</span>
+                <span>Source</span>
                 <code>{selectedDetail.sourceObject ?? 'Unavailable'}</code>
+                {selectedDetail.sourceObject && (
+                  <button
+                    className="source-copy"
+                    aria-label="Copy source name"
+                    title="Copy source name"
+                    onClick={() =>
+                      void copyText(selectedDetail.sourceObject!, 'Source name')
+                    }
+                  >
+                    <Copy size={14} />
+                  </button>
+                )}
               </p>
               <div
                 className={`metric-grid ${selectedDetail.rowCount === null ? 'single-metric' : ''}`}
@@ -857,7 +1130,11 @@ export function ModelCatalog() {
               <div className="field-tabs">
                 <button
                   aria-pressed={panelTab === 'columns'}
-                  onClick={() => setPanelTab('columns')}
+                  onClick={() => {
+                    setPanelTab('columns');
+                    setExpandedMeasureId('');
+                    setExpandedDaxDialog(false);
+                  }}
                 >
                   Columns <span>{visibleColumns.length}</span>
                 </button>
@@ -868,59 +1145,117 @@ export function ModelCatalog() {
                   Measures <span>{visibleMeasures.length}</span>
                 </button>
               </div>
+              <label className="field-filter">
+                <Search size={14} />
+                <span>Filter fields</span>
+                <input
+                  value={fieldFilter}
+                  onChange={(event) => setFieldFilter(event.target.value)}
+                  placeholder={`Filter ${panelTab}`}
+                />
+                {fieldFilter && (
+                  <button
+                    type="button"
+                    aria-label="Clear field filter"
+                    onClick={() => setFieldFilter('')}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </label>
               <div className="field-list">
                 {panelTab === 'columns' ? (
-                  <VirtualRows
-                    items={visibleColumns}
-                    render={(column) => (
-                      <div
-                        className={`field-row ${column.name === focusedFieldName ? 'focused-field' : ''}`}
-                      >
-                        <Columns3 size={14} />
-                        <span>{column.name}</span>
-                        <small>{column.dataType}</small>
-                      </div>
-                    )}
-                  />
+                  visibleColumns.length ? (
+                    <VirtualRows
+                      items={visibleColumns}
+                      resetKey={fieldListResetKey}
+                      revealKey={fieldRevealVersion}
+                      scrollToIndex={
+                        focusedFieldName
+                          ? visibleColumns.findIndex(
+                              (column) => column.name === focusedFieldName,
+                            )
+                          : undefined
+                      }
+                      render={(column) => (
+                        <div
+                          ref={
+                            column.name === focusedFieldName
+                              ? setRevealedField
+                              : undefined
+                          }
+                          className={`field-row ${column.name === focusedFieldName ? 'focused-field' : ''}`}
+                        >
+                          <Columns3 size={14} />
+                          <span>{column.name}</span>
+                          <small>{column.dataType}</small>
+                        </div>
+                      )}
+                    />
+                  ) : (
+                    <p className="field-empty">
+                      No columns match {fieldFilter ? `“${fieldFilter}”` : 'this filter'}.
+                    </p>
+                  )
                 ) : (
-                  <VirtualRows
-                    items={visibleMeasures}
-                    render={(measure) => (
-                      <button
-                        className={`measure-row ${expandedMeasureId === measure.id ? 'active' : ''} ${measure.name === focusedFieldName ? 'focused-field' : ''}`}
-                        onClick={() => void openMeasure(measure)}
-                      >
-                        <Braces size={14} />
-                        <span>{measure.name}</span>
-                        <ChevronDown size={13} />
-                      </button>
-                    )}
-                  />
+                  visibleMeasures.length ? (
+                    <VirtualRows
+                      items={visibleMeasures}
+                      resetKey={fieldListResetKey}
+                      revealKey={fieldRevealVersion}
+                      scrollToIndex={
+                        focusedFieldName
+                          ? visibleMeasures.findIndex(
+                              (measure) => measure.name === focusedFieldName,
+                            )
+                          : undefined
+                      }
+                      render={(measure) => (
+                        <button
+                          ref={
+                            measure.name === focusedFieldName
+                              ? setRevealedField
+                              : undefined
+                          }
+                          className={`measure-row ${expandedMeasureId === measure.id ? 'active' : ''} ${measure.name === focusedFieldName ? 'focused-field' : ''}`}
+                          onClick={() => void openMeasure(measure)}
+                        >
+                          <Braces size={14} />
+                          <span>{measure.name}</span>
+                          <ChevronDown size={13} />
+                        </button>
+                      )}
+                    />
+                  ) : (
+                    <p className="field-empty">
+                      No measures match {fieldFilter ? `“${fieldFilter}”` : 'this filter'}.
+                    </p>
+                  )
                 )}
               </div>
               {expandedMeasureId && (
                 <div className="dax-block">
                   <div className="dax-toolbar">
                     <span>
-                      {
-                        selectedDetail.measures.find(
-                          (measure) => measure.id === expandedMeasureId,
-                        )?.name
-                      }
+                      {expandedMeasure?.name}
                     </span>
+                    <div>
+                      <button
+                        aria-label="Open expanded DAX reading view"
+                        onClick={(event) => {
+                          expandedDaxTriggerRef.current = event.currentTarget;
+                          setExpandedDaxDialog(true);
+                        }}
+                      >
+                        <Maximize2 size={14} />
+                      </button>
                     <button
                       onClick={() => void copyDax()}
-                      aria-label="Copy DAX"
+                      aria-label="Copy measure definition"
                     >
-                      {copiedMeasureId === expandedMeasureId ? (
-                        <Check size={14} />
-                      ) : (
-                        <Clipboard size={14} />
-                      )}
-                      {copiedMeasureId === expandedMeasureId
-                        ? 'Copied'
-                        : 'Copy'}
+                      <Copy size={14} />
                     </button>
+                    </div>
                   </div>
                   <pre className="dax-viewer">
                     {expression ? (
@@ -937,7 +1272,7 @@ export function ModelCatalog() {
                   Connected tables <span>{connectedTables.length}</span>
                 </h2>
                 <div className="connected-list">
-                  {connectedTables.map((table) => (
+                  {displayedConnectedTables.map((table) => (
                     <button
                       key={table.id}
                       onClick={() => selectTable(table.id)}
@@ -946,10 +1281,21 @@ export function ModelCatalog() {
                     </button>
                   ))}
                 </div>
+                {connectedTables.length > 12 && (
+                  <button
+                    className="connected-toggle"
+                    onClick={() => setShowAllConnected((value) => !value)}
+                  >
+                    {showAllConnected
+                      ? 'Show less'
+                      : `Show more (${connectedTables.length - 12})`}
+                  </button>
+                )}
               </section>
               <section className="panel-section partitions">
                 <button
                   className="section-toggle"
+                  aria-expanded={showPartitions}
                   onClick={() => setShowPartitions((value) => !value)}
                 >
                   <span>
@@ -959,34 +1305,82 @@ export function ModelCatalog() {
                   <ChevronDown size={15} />
                 </button>
                 {showPartitions && (
-                  <VirtualRows
-                    items={selectedDetail.partitions}
-                    render={(partition) => (
-                      <div className="partition-row">
-                        <span>{partition.name}</span>
-                        <small>
-                          {partition.rowCount !== null && (
-                            <span
-                              title={`${formatExactNumber(partition.rowCount)} rows`}
-                              aria-label={`${formatExactNumber(partition.rowCount)} rows`}
-                            >
-                              {formatNumber(partition.rowCount)} rows
-                            </span>
-                          )}
-                          {partition.rowCount !== null && ' · '}
-                          {formatDate(partition.processedAt)}
-                        </small>
-                      </div>
-                    )}
-                  />
+                  <div className="partition-list">
+                    <div className="partition-row partition-heading">
+                      {(
+                        [
+                          ['name', 'Name'],
+                          ['rowCount', 'Rows'],
+                          ['processedAt', 'Last Processed'],
+                        ] as Array<[PartitionSort, string]>
+                      ).map(([sort, label]) => (
+                        <button
+                          key={sort}
+                          aria-label={`Sort partitions by ${label}`}
+                          aria-pressed={partitionSort === sort}
+                          onClick={() => changePartitionSort(sort)}
+                        >
+                          {label}
+                          {partitionSort === sort &&
+                            (partitionDirection === 'asc' ? ' ↑' : ' ↓')}
+                        </button>
+                      ))}
+                    </div>
+                    <VirtualRows
+                      items={sortedPartitions}
+                      render={(partition) => (
+                        <div className="partition-row">
+                          <span title={partition.name}>{partition.name}</span>
+                          <small>
+                            {partition.rowCount === null
+                              ? 'Unavailable'
+                              : `${formatNumber(partition.rowCount)} rows`}
+                          </small>
+                          <small>{formatDate(partition.processedAt)}</small>
+                        </div>
+                      )}
+                    />
+                  </div>
                 )}
               </section>
             </>
           )}
-          <footer>
-            Metadata captured {formatDate(activeModel.capturedAt)}
-          </footer>
         </aside>
+      )}
+      {expandedDaxDialog && expandedMeasureId && (
+        <div className="dax-dialog-backdrop" role="presentation">
+          <dialog
+            ref={daxDialogRef}
+            className="dax-dialog"
+            aria-modal="true"
+            aria-labelledby="expanded-dax-title"
+          >
+            <header>
+              <div>
+                <span>Measure expression</span>
+                <h2 id="expanded-dax-title">
+                  {
+                    expandedMeasure?.name
+                  }
+                </h2>
+              </div>
+              <div>
+                <button onClick={() => void copyDax()} aria-label="Copy measure definition">
+                  <Copy size={14} /> Copy measure
+                </button>
+                <button
+                  onClick={() => daxDialogRef.current?.close()}
+                  aria-label="Close expanded DAX reading view"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </header>
+            <pre className="dax-expanded-view">
+              {expression ? <DaxCode code={expression} /> : 'Loading expression…'}
+            </pre>
+          </dialog>
+        </div>
       )}
       {toast && (
         <output className="toast">

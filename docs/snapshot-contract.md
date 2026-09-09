@@ -20,7 +20,7 @@ data/
 4. One table-detail file after selecting a node
 5. One table DAX file after opening a measure
 
-All files use `schemaVersion: 2`. IDs are stable machine identifiers; names are labels. Table row counts come from the read-only `DISCOVER_STORAGE_TABLES` rowset and may be null when discovery is unavailable or a count cannot be validated. Partition row counts remain null. Credentials, connection strings, server names, complete source queries, M expressions, role filters and gateway details are excluded. DAX appears only in the dedicated per-table files.
+All files use `schemaVersion: 2`. IDs are stable machine identifiers; names are labels. Table row counts come from the read-only `DISCOVER_STORAGE_TABLES` rowset and may be null when discovery is unavailable or a count cannot be validated. Partition row counts come from `DISCOVER_STORAGE_TABLE_COLUMN_SEGMENTS` only when every TOM partition is covered, repeated column segments reconcile, and the partition sum equals the reported table total; otherwise they remain null. Credentials, connection strings, server names, complete source queries, M expressions, role filters and gateway details are excluded. DAX appears only in the dedicated per-table files.
 
 Extraction stages outside the served website directory, then copies completed files into a new immutable `snapshots/<generation>/` directory. Only after copying succeeds is `models.json` replaced by a same-directory rename. Existing model files are never overwritten. Failed/empty extractions leave the live manifest unchanged; abandoned generations are never referenced by it.
 
@@ -31,3 +31,5 @@ Search files may use a compact v2 encoding: `tables: [{ id, name }]` and `entrie
 DAX collections larger than 128 KiB of serialized JSON are split into individual measure files. Each measure header supplies its own `daxPath`; smaller collections retain one request per table. The object format remains `{ schemaVersion, tableId, expressions }`.
 
 Old generations are retained so open browser sessions can finish loading details. Hosting operations should apply a retention window appropriate to session lifetime (for example 30 days), preserving the active generation. Cleanup is deliberately not coupled to successful extraction. IDs remain unchanged; SHA-256 filenames avoid collisions between IDs containing filesystem-invalid characters.
+
+Partition retrieval selects row-number segments only, rather than transferring every column's segment records. It deduplicates segment identities, sums segments within each column, checks any repeated column totals, and reconciles the complete named partition set with the independently reported table total. Empty partitions retain explicit zero counts; missing metadata is never assumed to mean zero. A concurrent refresh may cause reconciliation to fail; in that case the table's partition counts are omitted for that snapshot.

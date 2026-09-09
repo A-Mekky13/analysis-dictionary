@@ -13,6 +13,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
     private static readonly Regex MObjectPattern = new(
         "Schema\\s*=\\s*\"(?<schema>[^\"]+)\"\\s*,\\s*(?:Item|Name)\\s*=\\s*\"(?<item>[^\"]+)\"",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private const string RowNumberSegmentStatement = "SELECT [DATABASE_NAME], [DIMENSION_NAME], [TABLE_ID], [PARTITION_NAME], [COLUMN_ID], [SEGMENT_NUMBER], [TABLE_PARTITION_NUMBER], [RECORDS_COUNT] FROM $SYSTEM.DISCOVER_STORAGE_TABLE_COLUMN_SEGMENTS WHERE LEFT([COLUMN_ID], 9) = 'RowNumber'";
 
     private readonly Server _server = new();
 
@@ -41,11 +42,12 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
     private ModelSnapshot ReadDatabase(Database database, DateTimeOffset capturedAt)
     {
         var rowCounts = ReadRowCounts(database.Name);
+        var partitionCounts = ReadPartitionCounts(database, rowCounts);
         var tableIds = database.Model.Tables.ToDictionary(
             table => table,
             table => StableId(table.LineageTag, database.Name, table.Name));
 
-        var tables = database.Model.Tables.Select(table => ReadTable(table, tableIds[table], rowCounts)).ToArray();
+        var tables = database.Model.Tables.Select(table => ReadTable(table, tableIds[table], rowCounts, partitionCounts)).ToArray();
         var relationships = database.Model.Relationships
             .OfType<SingleColumnRelationship>()
             .Where(relationship => relationship.FromColumn?.Table is not null && relationship.ToColumn?.Table is not null)
@@ -58,24 +60,42 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         return new ModelSnapshot(1, StableId(database.ID, database.Name), database.Name, capturedAt, tables, relationships);
     }
 
+    private IReadOnlyDictionary<string, IReadOnlyDictionary<string, long>> ReadPartitionCounts(
+        Database database, IReadOnlyDictionary<string, long> rowCounts)
+    {
+        var result = new Dictionary<string, IReadOnlyDictionary<string, long>>(StringComparer.Ordinal);
+        try
+        {
+            var response = SendRowNumberSegments(database.Name);
+            var parsed = PartitionRowCountDiscoverer.Parse(response, database.Name);
+            if (parsed.Warning is not null)
+            {
+                Console.Error.WriteLine($"Warning: {database.Name}: {parsed.Warning}");
+                return result;
+            }
+            foreach (var table in database.Model.Tables)
+            {
+                var expected = table.Partitions.Select(partition => partition.Name).ToArray();
+                var counts = PartitionRowCountDiscoverer.Resolve(table.Name, expected,
+                    rowCounts.TryGetValue(table.Name, out var total) ? total : null,
+                    parsed.Segments, out var warning);
+                if (counts is not null) result[table.Name] = counts;
+                else if (warning is not null) Console.Error.WriteLine($"Warning: {database.Name}/{table.Name}: {warning}");
+            }
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Warning: {database.Name}: storage segment discovery unavailable ({exception.GetType().Name})");
+        }
+        return result;
+    }
+
     private IReadOnlyDictionary<string, long> ReadRowCounts(string modelName)
     {
         var empty = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            XNamespace xmla = "urn:schemas-microsoft-com:xml-analysis";
-            var request = new XElement(xmla + "Discover",
-                new XElement(xmla + "RequestType", "DISCOVER_STORAGE_TABLES"),
-                new XElement(xmla + "Restrictions", new XElement(xmla + "RestrictionList",
-                    new XElement(xmla + "DATABASE_NAME", modelName))),
-                new XElement(xmla + "Properties", new XElement(xmla + "PropertyList",
-                    new XElement(xmla + "Catalog", modelName),
-                    new XElement(xmla + "Format", "Tabular"),
-                    new XElement(xmla + "Content", "Data"))));
-            var envelope = new XElement(XName.Get("Envelope", "http://schemas.xmlsoap.org/soap/envelope/"),
-                new XElement(XName.Get("Body", "http://schemas.xmlsoap.org/soap/envelope/"), request));
-            using var reader = _server.SendXmlaRequest(XmlaRequestType.Discover, new StringReader(envelope.ToString(System.Xml.Linq.SaveOptions.DisableFormatting)));
-            var result = RowCountDiscoverer.Parse(XDocument.Load(reader), modelName);
+            var result = RowCountDiscoverer.Parse(SendDiscover(modelName, "DISCOVER_STORAGE_TABLES"), modelName);
             if (result.Warning is not null) Console.Error.WriteLine($"Warning: {modelName}: {result.Warning}");
             return result.Counts;
         }
@@ -86,7 +106,40 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         }
     }
 
-    private static TableSnapshot ReadTable(Table table, string tableId, IReadOnlyDictionary<string, long> rowCounts)
+    private XDocument SendDiscover(string modelName, string requestType)
+    {
+        XNamespace xmla = "urn:schemas-microsoft-com:xml-analysis";
+        var request = new XElement(xmla + "Discover",
+            new XElement(xmla + "RequestType", requestType),
+            new XElement(xmla + "Restrictions", new XElement(xmla + "RestrictionList",
+                new XElement(xmla + "DATABASE_NAME", modelName))),
+            new XElement(xmla + "Properties", new XElement(xmla + "PropertyList",
+                new XElement(xmla + "Catalog", modelName), new XElement(xmla + "Format", "Tabular"),
+                new XElement(xmla + "Content", "Data"))));
+        var envelope = new XElement(XName.Get("Envelope", "http://schemas.xmlsoap.org/soap/envelope/"),
+            new XElement(XName.Get("Body", "http://schemas.xmlsoap.org/soap/envelope/"), request));
+        using var reader = _server.SendXmlaRequest(XmlaRequestType.Discover,
+            new StringReader(envelope.ToString(System.Xml.Linq.SaveOptions.DisableFormatting)));
+        return XDocument.Load(reader);
+    }
+
+    private XDocument SendRowNumberSegments(string modelName)
+    {
+        XNamespace xmla = "urn:schemas-microsoft-com:xml-analysis";
+        var request = new XElement(xmla + "Execute",
+            new XElement(xmla + "Command", new XElement(xmla + "Statement", RowNumberSegmentStatement)),
+            new XElement(xmla + "Properties", new XElement(xmla + "PropertyList",
+                new XElement(xmla + "Catalog", modelName), new XElement(xmla + "Timeout", "15"),
+                new XElement(xmla + "Format", "Tabular"))));
+        var envelope = new XElement(XName.Get("Envelope", "http://schemas.xmlsoap.org/soap/envelope/"),
+            new XElement(XName.Get("Body", "http://schemas.xmlsoap.org/soap/envelope/"), request));
+        using var reader = _server.SendXmlaRequest(XmlaRequestType.Execute,
+            new StringReader(envelope.ToString(System.Xml.Linq.SaveOptions.DisableFormatting)));
+        return XDocument.Load(reader);
+    }
+
+    private static TableSnapshot ReadTable(Table table, string tableId, IReadOnlyDictionary<string, long> rowCounts,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, long>> partitionCounts)
     {
         var partitions = table.Partitions.Select(partition =>
         {
@@ -96,7 +149,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             return new PartitionSnapshot(
                 StableId(null, tableId, partition.Name),
                 partition.Name,
-                null,
+                partitionCounts.TryGetValue(table.Name, out var counts) && counts.TryGetValue(partition.Name, out var count) ? count : null,
                 processedAt,
                 ReadSource(partition));
         }).ToArray();

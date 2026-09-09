@@ -15,6 +15,13 @@ import {
   outsideOrbitSelectionFit,
   transformGraphPoints,
 } from '@/lib/graph-camera';
+import {
+  clampAngularSpeed,
+  decayVelocity,
+  easeInOutCubic,
+  hasFreshVelocity,
+  integratedVelocity,
+} from '@/lib/graph-motion';
 import type { ModelLink, ModelTable } from '@/lib/model-types';
 
 export type PremiumGraphHandle = {
@@ -64,6 +71,9 @@ type Runtime = {
   pointerDown?: { x: number; y: number };
   spinPointer?: { x: number; y: number };
   dragStarted: boolean;
+  angularVelocity: THREE.Vector2;
+  lastFrameTime: number;
+  lastDragTime: number;
   blurMaskId: string;
   blurOrientationKey: string;
   pendingFullFit: boolean;
@@ -96,6 +106,12 @@ const tempPosition = new THREE.Vector3();
 const tempScale = new THREE.Vector3();
 const tempQuaternion = new THREE.Quaternion();
 
+function cancelGraphMotion(runtime: Runtime) {
+  runtime.angularVelocity.set(0, 0);
+  runtime.interacting = false;
+  runtime.navigating = false;
+}
+
 const endpointId = (endpoint: string | ModelTable) =>
   typeof endpoint === 'string' ? endpoint : endpoint.id;
 
@@ -125,6 +141,18 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
     const hostRef = useRef<HTMLDivElement | null>(null);
     const labelCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const runtimeRef = useRef<Runtime | null>(null);
+    const destinationViewport = useCallback((host: HTMLDivElement) => {
+      const shell = host.closest('.catalog-shell');
+      const shellBounds = shell?.getBoundingClientRect();
+      const panelBounds = shell?.querySelector('.detail-panel')?.getBoundingClientRect();
+      if (!shellBounds) return { width: host.clientWidth, height: host.clientHeight };
+      if (!panelBounds)
+        return { width: shellBounds.width, height: shellBounds.height };
+      const bottomPane = panelBounds.top > shellBounds.top + 24;
+      return bottomPane
+        ? { width: shellBounds.width, height: shellBounds.height - panelBounds.height }
+        : { width: shellBounds.width - panelBounds.width, height: shellBounds.height };
+    }, []);
     const propsRef = useRef({
       tables,
       links,
@@ -161,6 +189,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         (table) => propsRef.current.showHidden || !table.hidden,
       );
       if (!runtime || currentTables.length === 0) return;
+      cancelGraphMotion(runtime);
       runtime.graphRoot.updateMatrixWorld(true);
       const points = transformGraphPoints(
         currentTables.map(
@@ -169,12 +198,15 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         ),
         runtime.graphContent.matrixWorld,
       );
+      const viewport = smooth && hostRef.current
+        ? destinationViewport(hostRef.current)
+        : { width: hostRef.current?.clientWidth ?? 1, height: hostRef.current?.clientHeight ?? 1 };
       const fit = fitNeighborhood(
         points,
         runtime.camera.quaternion,
         runtime.camera.fov,
-        hostRef.current?.clientWidth ?? 1,
-        hostRef.current?.clientHeight ?? 1,
+        viewport.width,
+        viewport.height,
       );
       if (smooth) {
         runtime.cameraTween = {
@@ -183,7 +215,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           to: fit.position,
           lookAt: fit.center,
           started: performance.now(),
-          duration: propsRef.current.motionReduced ? 1 : 300,
+          duration: propsRef.current.motionReduced ? 1 : 620,
         };
         runtime.invalidate();
       } else {
@@ -193,12 +225,13 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         runtime.controls.update();
       }
       runtime.framedId = '';
-    }, []);
+    }, [destinationViewport]);
 
     const focusNode = useCallback((id: string) => {
       const runtime = runtimeRef.current;
       const table = propsRef.current.tables.find((item) => item.id === id);
       if (!runtime || !table) return;
+      cancelGraphMotion(runtime);
       runtime.graphRoot.updateMatrixWorld(true);
       const current = propsRef.current;
       const ids = new Set([id]);
@@ -218,6 +251,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       );
       if (!points.length) return;
       const host = hostRef.current!;
+      const viewport = destinationViewport(host);
       const fullModelRadius =
         Math.max(
           ...transformGraphPoints(
@@ -241,8 +275,8 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             runtime.camera.position,
             runtime.camera.quaternion,
             runtime.camera.fov,
-            host.clientWidth,
-            host.clientHeight,
+            viewport.width,
+            viewport.height,
             fullModelRadius,
           )
         : undefined;
@@ -252,8 +286,8 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             points,
             runtime.camera.quaternion,
             runtime.camera.fov,
-            host.clientWidth,
-            host.clientHeight,
+            viewport.width,
+            viewport.height,
           );
       runtime.framedId = id;
       runtime.cameraTween = {
@@ -266,7 +300,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         pathSample: orbit?.sample,
       };
       runtime.invalidate();
-    }, []);
+    }, [destinationViewport]);
 
     useImperativeHandle(ref, () => ({ fitView, focusNode }));
 
@@ -478,6 +512,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       let disposed = false;
       let width = host.clientWidth,
         height = host.clientHeight;
+      let pendingResize: { width: number; height: number } | undefined;
+      let hasAppliedResize = false;
+      let renderedPixelRatio = window.devicePixelRatio;
+      let pendingWindowRefit = false;
+      let windowResizeTimer = 0;
       const ctx = labelCanvas.getContext('2d');
       const projected = tables.map((table) => ({
         table,
@@ -524,6 +563,9 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         linkStateKey: '',
         lastSelectedId: propsRef.current.selectedId,
         dragStarted: false,
+        angularVelocity: new THREE.Vector2(),
+        lastFrameTime: 0,
+        lastDragTime: 0,
         blurMaskId: propsRef.current.selectedId,
         blurOrientationKey: '',
         pendingFullFit: false,
@@ -531,23 +573,52 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       };
       runtimeRef.current = runtime;
 
-      const resize = () => {
-        width = host.clientWidth;
-        height = host.clientHeight;
-        labelCache.clear();
-        renderer.setPixelRatio(window.devicePixelRatio);
+      const applyResize = () => {
+        const next = pendingResize;
+        pendingResize = undefined;
+        const pixelRatio = window.devicePixelRatio;
+        if (
+          hasAppliedResize &&
+          pixelRatio === renderedPixelRatio &&
+          (!next || (next.width === width && next.height === height))
+        )
+          return;
+        width = next?.width ?? width;
+        height = next?.height ?? height;
+        hasAppliedResize = true;
+        if (pixelRatio !== renderedPixelRatio) labelCache.clear();
+        renderedPixelRatio = pixelRatio;
+        renderer.setPixelRatio(pixelRatio);
         renderer.setSize(width, height, false);
         camera.aspect = width / Math.max(1, height);
         camera.updateProjectionMatrix();
-        labelCanvas.width = Math.round(width * window.devicePixelRatio);
-        labelCanvas.height = Math.round(height * window.devicePixelRatio);
+        labelCanvas.width = Math.round(width * pixelRatio);
+        labelCanvas.height = Math.round(height * pixelRatio);
         labelCanvas.style.width = `${width}px`;
         labelCanvas.style.height = `${height}px`;
         projectionDirty = labelsDirty = true;
-        if (runtime.framedId) focusNode(runtime.framedId);
+      };
+      const resize = () => {
+        pendingResize = { width: host.clientWidth, height: host.clientHeight };
         requestFrame();
       };
       const observer = new ResizeObserver(resize);
+      const handleWindowResize = () => {
+        pendingWindowRefit = true;
+        resize();
+        window.clearTimeout(windowResizeTimer);
+        windowResizeTimer = window.setTimeout(() => {
+          if (runtime.cameraTween || runtime.interacting) return;
+          pendingWindowRefit = false;
+          if (runtime.framedId) focusNode(runtime.framedId);
+          else fitView(true);
+        }, 180);
+      };
+      const cancelPendingWindowRefit = () => {
+        pendingWindowRefit = false;
+        window.clearTimeout(windowResizeTimer);
+      };
+      window.addEventListener('resize', handleWindowResize);
 
       const markNavigation = () => {
         runtime.navigating = true;
@@ -562,7 +633,9 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         }, 140);
       };
       const startNavigation = () => {
+        cancelPendingWindowRefit();
         runtime.interacting = true;
+        runtime.angularVelocity.set(0, 0);
         runtime.cameraTween = undefined;
         runtime.framedId = '';
         runtime.pendingFullFit = false;
@@ -615,8 +688,23 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
               camera.quaternion,
             );
-            graphRoot.rotateOnWorldAxis(up, -dx * 0.006);
-            graphRoot.rotateOnWorldAxis(right, -dy * 0.006);
+            // Positive screen movement rotates the visible surface in the same
+            // direction as the pointer on both axes.
+            graphRoot.rotateOnWorldAxis(up, dx * 0.006);
+            graphRoot.rotateOnWorldAxis(right, dy * 0.006);
+            const now = event.timeStamp || performance.now();
+            const sampleDelta = now - runtime.lastDragTime;
+            if (hasFreshVelocity(runtime.lastDragTime, now)) {
+              const seconds = sampleDelta / 1000;
+              runtime.angularVelocity.set(
+                clampAngularSpeed((dx * 0.006) / seconds),
+                clampAngularSpeed((dy * 0.006) / seconds),
+              );
+            } else {
+              // A held pointer should not release with an old fling.
+              runtime.angularVelocity.set(0, 0);
+            }
+            runtime.lastDragTime = now;
             runtime.spinPointer = { x: event.clientX, y: event.clientY };
             projectionDirty = labelsDirty = true;
             pointerDirty = false;
@@ -671,12 +759,15 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       const pointerDown = (event: PointerEvent) => {
         runtime.pointerDown = { x: event.clientX, y: event.clientY };
         if (event.button === 0) {
+          cancelPendingWindowRefit();
           runtime.dragStarted = false;
           runtime.cameraTween = undefined;
           runtime.framedId = '';
           runtime.pendingFullFit = false;
           cancelAnimationFrame(runtime.clearFitFrame);
+          cancelGraphMotion(runtime);
           runtime.spinPointer = { x: event.clientX, y: event.clientY };
+          runtime.lastDragTime = event.timeStamp || performance.now();
           renderer.domElement.setPointerCapture(event.pointerId);
         }
       };
@@ -689,14 +780,19 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           renderer.domElement.releasePointerCapture(event.pointerId);
         if (dragged) {
           runtime.dragStarted = false;
-          runtime.interacting = false;
+          runtime.interacting = true;
           runtime.navigating = true;
           window.clearTimeout(runtime.navigationTimer);
-          runtime.navigationTimer = window.setTimeout(() => {
-            runtime.navigating = false;
+          const releasedAt = event.timeStamp || performance.now();
+          if (!hasFreshVelocity(runtime.lastDragTime, releasedAt))
+            runtime.angularVelocity.set(0, 0);
+          if (
+            propsRef.current.motionReduced ||
+            runtime.angularVelocity.lengthSq() < 0.0004
+          ) {
+            cancelGraphMotion(runtime);
             pointerDirty = runtime.pointerX >= 0;
-            requestFrame();
-          }, 140);
+          }
           requestFrame();
           return;
         }
@@ -714,6 +810,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         const dragged = runtime.dragStarted;
         runtime.pointerDown = undefined;
         runtime.spinPointer = undefined;
+        runtime.angularVelocity.set(0, 0);
         runtime.dragStarted = false;
         if (renderer.domElement.hasPointerCapture(event.pointerId))
           renderer.domElement.releasePointerCapture(event.pointerId);
@@ -864,8 +961,47 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       const renderFrame = (time: number) => {
         runtime.animation = 0;
         if (document.hidden) return;
+        applyResize();
         const frameStarted = profiling ? performance.now() : 0;
         stats.frames++;
+        const current = propsRef.current;
+        if (
+          current.motionReduced &&
+          !runtime.spinPointer &&
+          runtime.angularVelocity.lengthSq() > 0
+        )
+          cancelGraphMotion(runtime);
+        const deltaSeconds = runtime.lastFrameTime
+          ? Math.min(0.05, Math.max(0, (time - runtime.lastFrameTime) / 1000))
+          : 0;
+        runtime.lastFrameTime = time;
+        if (
+          !propsRef.current.motionReduced &&
+          !runtime.spinPointer &&
+          runtime.angularVelocity.lengthSq() > 0
+        ) {
+          const up = new THREE.Vector3(0, 1, 0);
+          const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
+            camera.quaternion,
+          );
+          graphRoot.rotateOnWorldAxis(
+            up,
+            integratedVelocity(runtime.angularVelocity.x, deltaSeconds),
+          );
+          graphRoot.rotateOnWorldAxis(
+            right,
+            integratedVelocity(runtime.angularVelocity.y, deltaSeconds),
+          );
+          runtime.angularVelocity.set(
+            decayVelocity(runtime.angularVelocity.x, deltaSeconds),
+            decayVelocity(runtime.angularVelocity.y, deltaSeconds),
+          );
+          projectionDirty = labelsDirty = true;
+          if (runtime.angularVelocity.lengthSq() < 0.0004) {
+            cancelGraphMotion(runtime);
+            pointerDirty = runtime.pointerX >= 0;
+          }
+        }
         const cameraChanged = controls.update();
         if (cameraChanged) projectionDirty = labelsDirty = true;
         if (pointerDirty && !runtime.navigating) pick();
@@ -874,7 +1010,6 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           (propsRef.current.motionReduced ? 1 : 0.12);
         if (Math.abs(runtime.hoverTarget - runtime.hoverMix) < 0.001)
           runtime.hoverMix = runtime.hoverTarget;
-        const current = propsRef.current;
         runtime.focusTarget = current.selectedId ? 1 : 0;
         runtime.focusMix +=
           (runtime.focusTarget - runtime.focusMix) *
@@ -882,6 +1017,8 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         if (Math.abs(runtime.focusTarget - runtime.focusMix) < 0.001)
           runtime.focusMix = runtime.focusTarget;
         if (current.selectedId !== runtime.lastSelectedId) {
+          // Dismissal must stop an active coast before scheduling the full fit.
+          cancelGraphMotion(runtime);
           cancelAnimationFrame(runtime.clearFitFrame);
           if (current.selectedId) {
             runtime.blurMaskId = current.selectedId;
@@ -914,7 +1051,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             1,
             (time - runtime.cameraTween.started) / runtime.cameraTween.duration,
           );
-          const eased = 1 - Math.pow(1 - t, 3);
+          const eased = easeInOutCubic(t);
           if (runtime.cameraTween.pathSample)
             camera.position.copy(runtime.cameraTween.pathSample(eased));
           else
@@ -931,6 +1068,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           if (t >= 1) {
             controls.target.copy(runtime.cameraTween.lookAt);
             runtime.cameraTween = undefined;
+            if (pendingWindowRefit && !runtime.interacting) {
+              pendingWindowRefit = false;
+              if (runtime.framedId) focusNode(runtime.framedId);
+              else fitView(true);
+            }
           }
           controls.update();
         }
@@ -1111,7 +1253,10 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         }
 
         let particleIndex = 0;
-        if (!current.motionReduced && !runtime.navigating) {
+        // Camera easing triggers OrbitControls change events. Do not let that
+        // transient navigation state suppress the selected neighborhood's
+        // decorative particles once motion has been explicitly enabled.
+        if (!current.motionReduced) {
           particleCurves.forEach((points) => {
             for (let p = 0; p < 2; p++) {
               const phase =
@@ -1361,6 +1506,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         if (
           cameraChanged ||
           runtime.cameraTween ||
+          (!runtime.spinPointer && runtime.angularVelocity.lengthSq() > 0) ||
           runtime.hoverMix !== runtime.hoverTarget ||
           runtime.focusMix !== runtime.focusTarget ||
           particleIndex > 0
@@ -1369,6 +1515,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       };
       const visibilityChange = () => {
         if (document.hidden) {
+          cancelGraphMotion(runtime);
           cancelAnimationFrame(runtime.animation);
           runtime.animation = 0;
         } else {
@@ -1385,9 +1532,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       return () => {
         disposed = true;
         document.removeEventListener('visibilitychange', visibilityChange);
+        window.removeEventListener('resize', handleWindowResize);
         cancelAnimationFrame(runtime.animation);
         cancelAnimationFrame(runtime.clearFitFrame);
         window.clearTimeout(runtime.navigationTimer);
+        window.clearTimeout(windowResizeTimer);
         observer.disconnect();
         controls.removeEventListener('start', startNavigation);
         controls.removeEventListener('end', endNavigation);
