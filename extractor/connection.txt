@@ -1,6 +1,0 @@
-dotnet run -- --server "172.31.0.44\t17" --output "..\web\public\data" --models "Monitoring, Appointment"
-
-dotnet run -- --server "Data Source=172.31.0.44\t17;Connect Timeout=30;Timeout=120" --output "..\web\public\data" --models "Monitoring,Appointment"
-
-
-
