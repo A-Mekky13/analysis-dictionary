@@ -2,12 +2,10 @@ import type { SearchEntry } from './model-types';
 
 export type SearchResult = SearchEntry & { score: number };
 
-const MAX_RESULTS = 8;
-
 const normalize = (value: string) =>
   value.trim().toLowerCase().replace(/\s+/g, ' ');
 
-// Keep only the best eight, preserving the previous exact/prefix/type/name order.
+// Tables always lead the suggestions; name quality orders entries within each type.
 export function rankSearch(
   entries: SearchEntry[],
   query: string,
@@ -17,7 +15,7 @@ export function rankSearch(
   if (!text) return [];
   const queryTokens = text.split(' ');
   const typeRank = { table: 0, measure: 1, column: 2 };
-  const best: SearchResult[] = [];
+  const results: SearchResult[] = [];
   for (const entry of entries) {
     if (!showHidden && entry.hidden) continue;
     const name = normalize(entry.normalizedName || entry.name);
@@ -41,17 +39,12 @@ export function rankSearch(
             : 30;
     const candidate = {
       ...entry,
-      score: phraseRank + typeRank[entry.type],
+      score: typeRank[entry.type] * 100 + phraseRank,
     };
-    const index = best.findIndex(
-      (other) =>
-        candidate.score < other.score ||
-        (candidate.score === other.score &&
-          candidate.name.localeCompare(other.name) < 0),
-    );
-    if (index >= 0) best.splice(index, 0, candidate);
-    else if (best.length < 8) best.push(candidate);
-    if (best.length > MAX_RESULTS) best.pop();
+    results.push(candidate);
   }
-  return best;
+  return results.sort(
+    (left, right) =>
+      left.score - right.score || left.name.localeCompare(right.name),
+  );
 }

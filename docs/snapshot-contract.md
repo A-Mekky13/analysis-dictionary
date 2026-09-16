@@ -9,7 +9,7 @@ data/
     graph.json              # table nodes, relationships and precomputed x/y/z
     search.json             # table dictionary + searchable names
     tables/<table>.json     # columns, measure headers, partitions and source
-    dax/<file>.json         # table bundle, or individual measure for large bundles
+    dax/<file>.json         # measure bundle, individual large measure, or calculated-table expression
 ```
 
 ## Loading order
@@ -18,7 +18,7 @@ data/
 2. The selected model's `graph.json`
 3. `search.json` after the graph is visible
 4. One table-detail file after selecting a node
-5. One table DAX file after opening a measure
+5. One DAX file after opening a measure or calculated-table expression
 
 All files use `schemaVersion: 2`. IDs are stable machine identifiers; names are labels. Table row counts come from the read-only `DISCOVER_STORAGE_TABLES` rowset and may be null when discovery is unavailable or a count cannot be validated. Partition row counts come from `DISCOVER_STORAGE_TABLE_COLUMN_SEGMENTS` only when every TOM partition is covered, repeated column segments reconcile, and the partition sum equals the reported table total; otherwise they remain null. Credentials, connection strings, server names, complete source queries, M expressions, role filters and gateway details are excluded. DAX appears only in the dedicated per-table files.
 
@@ -28,7 +28,7 @@ The browser revalidates the manifest and legacy `models/` paths (`no-cache`) and
 
 Search files may use a compact v2 encoding: `tables: [{ id, name }]` and `entries: [{ type, name, table, hidden }]`, where `table` is a zero-based dictionary index. The loader reconstructs normalized names once on load. Legacy entries containing `tableId`, `tableName`, and `normalizedName` remain supported. Consumers must deploy the updated loader before publishing compact search files.
 
-DAX collections larger than 128 KiB of serialized JSON are split into individual measure files. Each measure header supplies its own `daxPath`; smaller collections retain one request per table. The object format remains `{ schemaVersion, tableId, expressions }`.
+DAX collections larger than 128 KiB of serialized JSON are split into individual measure files. Each measure header supplies its own `daxPath`; smaller collections retain one request per table. The object format remains `{ schemaVersion, tableId, expressions }`. A calculated table's detail file may additionally include `calculatedExpressionPath`, which points to `{ schemaVersion, tableId, expression }`. This path is emitted only when a calculated partition exposes its expression through Analysis Services metadata; it is never included in `graph.json`.
 
 Old generations are retained so open browser sessions can finish loading details. Hosting operations should apply a retention window appropriate to session lifetime (for example 30 days), preserving the active generation. Cleanup is deliberately not coupled to successful extraction. IDs remain unchanged; SHA-256 filenames avoid collisions between IDs containing filesystem-invalid characters.
 

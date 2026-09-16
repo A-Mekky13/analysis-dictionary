@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import {
   loadDax,
+  loadCalculatedExpression,
   loadGraph,
   loadModelOptions,
   loadSearch,
@@ -125,6 +126,25 @@ function Highlight({ text, query }: { text: string; query: string }) {
         </Fragment>
       ))}
     </>
+  );
+}
+
+function FitToScreenIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="24"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="3.5" y="5.5" width="17" height="13" rx="1.5" />
+      <path d="M9 9H7v2m8-2h2v2M9 15H7v-2m8 2h2v-2" />
+    </svg>
   );
 }
 
@@ -264,6 +284,8 @@ const serverMotionPreference = () => false;
 export function ModelCatalog() {
   const graphRef = useRef<PremiumGraphHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const modelPickerRef = useRef<HTMLDivElement | null>(null);
+  const modelPickerButtonRef = useRef<HTMLButtonElement | null>(null);
   const selectedIdRef = useRef('');
   const pendingRevealRef = useRef<
     { tableId: string; type: 'column' | 'measure'; name: string } | undefined
@@ -286,11 +308,16 @@ export function ModelCatalog() {
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [activeModelOptionIndex, setActiveModelOptionIndex] = useState(0);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [searchEntries, setSearchEntries] = useState<SearchEntry[]>([]);
   const [details, setDetails] = useState<Record<string, TableDetail>>({});
   const [daxCache, setDaxCache] = useState<
     Record<string, Record<string, string>>
+  >({});
+  const [calculatedExpressionCache, setCalculatedExpressionCache] = useState<
+    Record<string, string>
   >({});
   const [panelTab, setPanelTab] = useState<'columns' | 'measures'>('columns');
   const [expandedMeasureId, setExpandedMeasureId] = useState('');
@@ -304,6 +331,9 @@ export function ModelCatalog() {
     useState<SortDirection>('desc');
   const [showAllConnected, setShowAllConnected] = useState(false);
   const [expandedDaxDialog, setExpandedDaxDialog] = useState(false);
+  const [expandedDaxType, setExpandedDaxType] = useState<
+    'measure' | 'calculated'
+  >('measure');
   const [loading, setLoading] = useState(true);
   const [loadingPhase, setLoadingPhase] = useState('Loading model index');
   const [loadingProgress, setLoadingProgress] = useState(12);
@@ -350,6 +380,7 @@ export function ModelCatalog() {
           processedAt: selectedTable.processedAt ?? null,
           sourceObject: selectedTable.sourceObject,
           sourceKind: selectedTable.sourceKind,
+          calculatedExpressionPath: undefined,
           columns: selectedTable.columns ?? [],
           measures: selectedTable.measures ?? [],
           partitions: selectedTable.partitions ?? [],
@@ -494,6 +525,16 @@ export function ModelCatalog() {
   }, [activeModel]);
 
   useEffect(() => {
+    if (!modelMenuOpen) return;
+    const closeWhenOutside = (event: PointerEvent) => {
+      if (!modelPickerRef.current?.contains(event.target as Node))
+        setModelMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', closeWhenOutside);
+    return () => document.removeEventListener('pointerdown', closeWhenOutside);
+  }, [modelMenuOpen]);
+
+  useEffect(() => {
     if (!expandedDaxDialog) return;
     const dialog = daxDialogRef.current;
     if (!dialog) return;
@@ -631,6 +672,7 @@ export function ModelCatalog() {
       setSearchEntries([]);
       setDetails({});
       setDaxCache({});
+      setCalculatedExpressionCache({});
       setExpandedMeasureId('');
       setExpandedDaxDialog(false);
       setFocusedFieldName('');
@@ -646,6 +688,42 @@ export function ModelCatalog() {
     } catch {
       if (!controller.signal.aborted)
         setToast('Model could not load. Select it again to retry.');
+    }
+  };
+  const openModelMenu = () => {
+    setActiveModelOptionIndex(
+      Math.max(0, modelOptions.findIndex((option) => option.id === activeModelId)),
+    );
+    setModelMenuOpen(true);
+  };
+  const modelPickerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!modelOptions.length) return;
+    if (event.key === 'Escape') {
+      setModelMenuOpen(false);
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!modelMenuOpen) {
+        openModelMenu();
+        return;
+      }
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      setActiveModelOptionIndex((current) =>
+        Math.max(0, Math.min(modelOptions.length - 1, current + direction)),
+      );
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      setActiveModelOptionIndex(event.key === 'Home' ? 0 : modelOptions.length - 1);
+      return;
+    }
+    if ((event.key === 'Enter' || event.key === ' ') && modelMenuOpen) {
+      event.preventDefault();
+      const option = modelOptions[activeModelOptionIndex];
+      if (option) void selectModel(option.id);
+      setModelMenuOpen(false);
     }
   };
   const openMeasure = useCallback(async (
@@ -775,6 +853,19 @@ export function ModelCatalog() {
     ? (daxCache[expandedMeasure.daxPath ?? '']?.[expandedMeasureId] ??
       expandedMeasure.expression)
     : '';
+  const calculatedExpressionPath = selectedDetail?.calculatedExpressionPath;
+  const calculatedExpression = calculatedExpressionPath
+    ? calculatedExpressionCache[calculatedExpressionPath] ?? ''
+    : '';
+  const isCalculatedTable =
+    selectedDetail?.sourceKind === 'CALCULATED' ||
+    selectedTable?.kind === 'calculated';
+  const dialogExpression =
+    expandedDaxType === 'calculated' ? calculatedExpression : expression;
+  const dialogTitle =
+    expandedDaxType === 'calculated'
+      ? selectedDetail?.name
+      : expandedMeasure?.name;
   const sortedPartitions = selectedDetail
     ? sortPartitions(
         selectedDetail.partitions,
@@ -811,10 +902,33 @@ export function ModelCatalog() {
     setToast(copied ? `${label} copied` : `Could not copy ${label.toLowerCase()}`);
     return copied;
   };
-  const copyDax = async () => {
+  const copyMeasureDax = async () => {
     if (!expression || !expandedMeasure) return;
     const measureDefinition = `${expandedMeasure.name} :=\n${expression}`;
     await copyText(measureDefinition, 'Measure');
+  };
+  const copyExpandedDax = async () => {
+    if (expandedDaxType === 'calculated') {
+      if (calculatedExpression) await copyText(calculatedExpression, 'DAX expression');
+      return;
+    }
+    await copyMeasureDax();
+  };
+  const viewCalculatedExpression = async () => {
+    if (!calculatedExpressionPath) return;
+    setExpandedDaxType('calculated');
+    setExpandedDaxDialog(true);
+    if (calculatedExpressionCache[calculatedExpressionPath]) return;
+    try {
+      const loaded = await loadCalculatedExpression(calculatedExpressionPath);
+      setCalculatedExpressionCache((current) => ({
+        ...current,
+        [calculatedExpressionPath]: loaded,
+      }));
+    } catch {
+      setToast('Calculated expression could not load. Try again.');
+      setExpandedDaxDialog(false);
+    }
   };
   const changePartitionSort = (sort: PartitionSort) => {
     if (sort === partitionSort)
@@ -826,7 +940,7 @@ export function ModelCatalog() {
   };
   const fitView = () => {
     graphRef.current?.fitView();
-    setToast('Model fitted to view');
+    setToast('Fitted to screen');
   };
   const clearSelection = () => {
     selectedIdRef.current = '';
@@ -882,20 +996,53 @@ export function ModelCatalog() {
         </div>
       </header>
       <section className="control-stack" aria-label="Model and table controls">
-        <label className="model-picker">
-          <span>MODEL</span>
-          <select
-            value={activeModelId}
-            onChange={(event) => void selectModel(event.target.value)}
+        <div
+          className={`model-picker ${modelMenuOpen ? 'open' : ''}`}
+          ref={modelPickerRef}
+        >
+          <button
+            ref={modelPickerButtonRef}
+            className="model-picker-trigger"
+            type="button"
+            aria-expanded={modelMenuOpen}
+            aria-controls="model-options"
+            aria-haspopup="menu"
+            onClick={() =>
+              modelMenuOpen ? setModelMenuOpen(false) : openModelMenu()
+            }
+            onKeyDown={modelPickerKeyDown}
           >
-            {modelOptions.map((option) => (
-              <option value={option.id} key={option.id}>
-                {option.name} · {option.tableCount} tables
-              </option>
-            ))}
-          </select>
-          <ChevronDown size={14} />
-        </label>
+            <span className="model-picker-label">MODEL</span>
+            <span className="model-picker-value">
+              {activeModel.name}
+            </span>
+            <span className="model-picker-count">
+              {activeModel.tables.length} tables
+            </span>
+            <ChevronDown size={14} />
+          </button>
+          {modelMenuOpen && (
+            <div className="model-menu" id="model-options">
+              {modelOptions.map((option, index) => (
+                <button
+                  type="button"
+                  aria-current={option.id === activeModelId ? 'true' : undefined}
+                  data-active={index === activeModelOptionIndex}
+                  key={option.id}
+                  onMouseEnter={() => setActiveModelOptionIndex(index)}
+                  onClick={() => {
+                    setModelMenuOpen(false);
+                    void selectModel(option.id);
+                    modelPickerButtonRef.current?.focus();
+                  }}
+                >
+                  <strong>{option.name}</strong>
+                  <small>{option.tableCount} tables</small>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <div
           className={`search-wrap ${searchFocused ? 'focused' : ''}`}
           onFocus={() => setSearchFocused(true)}
@@ -1018,8 +1165,8 @@ export function ModelCatalog() {
         </span>
       )}
       <div className="canvas-tools" aria-label="Graph view controls">
-        <button title="Fit model" onClick={fitView}>
-          <Maximize2 size={16} />
+        <button title="Fit to screen" aria-label="Fit to screen" onClick={fitView}>
+          <FitToScreenIcon />
         </button>
         <button
           title="Clear selection"
@@ -1089,8 +1236,20 @@ export function ModelCatalog() {
               <p className="source-line">
                 <Database size={14} />
                 <span>Source</span>
-                <code>{selectedDetail.sourceObject ?? 'Unavailable'}</code>
-                {selectedDetail.sourceObject && (
+                <code>
+                  {isCalculatedTable
+                    ? 'DAX expression'
+                    : selectedDetail.sourceObject ?? 'Unavailable'}
+                </code>
+                {isCalculatedTable && calculatedExpressionPath && (
+                  <button
+                    className="source-expression"
+                    onClick={() => void viewCalculatedExpression()}
+                  >
+                    View expression
+                  </button>
+                )}
+                {!isCalculatedTable && selectedDetail.sourceObject && (
                   <button
                     className="source-copy"
                     aria-label="Copy source name"
@@ -1147,7 +1306,6 @@ export function ModelCatalog() {
               </div>
               <label className="field-filter">
                 <Search size={14} />
-                <span>Filter fields</span>
                 <input
                   value={fieldFilter}
                   onChange={(event) => setFieldFilter(event.target.value)}
@@ -1244,13 +1402,14 @@ export function ModelCatalog() {
                         aria-label="Open expanded DAX reading view"
                         onClick={(event) => {
                           expandedDaxTriggerRef.current = event.currentTarget;
+                          setExpandedDaxType('measure');
                           setExpandedDaxDialog(true);
                         }}
                       >
                         <Maximize2 size={14} />
                       </button>
                     <button
-                      onClick={() => void copyDax()}
+                      onClick={() => void copyMeasureDax()}
                       aria-label="Copy measure definition"
                     >
                       <Copy size={14} />
@@ -1347,7 +1506,7 @@ export function ModelCatalog() {
           )}
         </aside>
       )}
-      {expandedDaxDialog && expandedMeasureId && (
+      {expandedDaxDialog && dialogTitle && (
         <div className="dax-dialog-backdrop" role="presentation">
           <dialog
             ref={daxDialogRef}
@@ -1357,16 +1516,18 @@ export function ModelCatalog() {
           >
             <header>
               <div>
-                <span>Measure expression</span>
+                <span>
+                  {expandedDaxType === 'calculated'
+                    ? 'Calculated table expression'
+                    : 'Measure expression'}
+                </span>
                 <h2 id="expanded-dax-title">
-                  {
-                    expandedMeasure?.name
-                  }
+                  {dialogTitle}
                 </h2>
               </div>
               <div>
-                <button onClick={() => void copyDax()} aria-label="Copy measure definition">
-                  <Copy size={14} /> Copy measure
+                <button onClick={() => void copyExpandedDax()} aria-label="Copy expression">
+                  <Copy size={14} /> Copy expression
                 </button>
                 <button
                   onClick={() => daxDialogRef.current?.close()}
@@ -1377,7 +1538,7 @@ export function ModelCatalog() {
               </div>
             </header>
             <pre className="dax-expanded-view">
-              {expression ? <DaxCode code={expression} /> : 'Loading expression…'}
+              {dialogExpression ? <DaxCode code={dialogExpression} /> : 'Loading expression…'}
             </pre>
           </dialog>
         </div>

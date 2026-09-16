@@ -36,6 +36,9 @@ internal static class SnapshotWriter
                 {
                     var tableFile = SafeFileName(table.Id) + ".json";
                     var daxFile = SafeFileName(table.Id) + ".json";
+                    var calculatedExpressionPath = string.IsNullOrWhiteSpace(table.CalculatedExpression)
+                        ? null
+                        : $"{prefix}/{modelFolder}/dax/{SafeFileName(table.Id + "/calculated")}.json";
                     var position = positions[table.Id];
                     graphTables.Add(new GraphTableSnapshot(table.Id, table.Name, table.Kind, table.Hidden, position.X, position.Y, position.Z, $"{prefix}/{modelFolder}/tables/{tableFile}"));
                     searchEntries.Add(new SearchEntrySnapshot("table", table.Name, Normalize(table.Name), table.Id, table.Name, table.Hidden));
@@ -46,7 +49,10 @@ internal static class SnapshotWriter
                     var splitDax = JsonSerializer.SerializeToUtf8Bytes(new DaxFile(2, table.Id, expressions), JsonOptions).Length > 128 * 1024;
                     var measureHeaders = table.Measures.Select(measure => new MeasureHeaderSnapshot(measure.Id, measure.Name, measure.Hidden,
                         $"{prefix}/{modelFolder}/dax/{(splitDax ? SafeFileName(table.Id + "/" + measure.Id) + ".json" : daxFile)}")).ToArray();
-                    await WriteJsonAsync(Path.Combine(stageModel, "tables", tableFile), new TableDetailFile(2, table.Id, table.Name, table.RowCount, table.LatestProcessedAt, table.Source, table.Columns, measureHeaders, table.Partitions));
+                    await WriteJsonAsync(Path.Combine(stageModel, "tables", tableFile), new TableDetailFile(2, table.Id, table.Name, table.RowCount, table.LatestProcessedAt, table.Source, calculatedExpressionPath, table.Columns, measureHeaders, table.Partitions));
+                    if (calculatedExpressionPath is not null)
+                        await WriteJsonAsync(Path.Combine(stageModel, "dax", Path.GetFileName(calculatedExpressionPath)),
+                            new CalculatedExpressionFile(2, table.Id, table.CalculatedExpression!));
                     if (splitDax)
                     {
                         foreach (var measure in table.Measures)

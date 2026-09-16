@@ -4,10 +4,14 @@ using AnalysisDictionary.Extractor;
 var output = Path.Combine(Path.GetTempPath(), $"dictionary-check-{Guid.NewGuid():N}");
 try
 {
-    TableSnapshot Table(string id, IReadOnlyList<MeasureSnapshot> measures) => new(id, id, "fact", false, null, null, null, [], measures, []);
+    TableSnapshot Table(string id, IReadOnlyList<MeasureSnapshot> measures, string? calculatedExpression = null) => new(
+        id, id, calculatedExpression is null ? "fact" : "calculated", false, null, null,
+        calculatedExpression is null ? null : new SourceSnapshot(null, "CALCULATED"),
+        calculatedExpression, [], measures, []);
     var small = Table("a/b", [new("m", "Measure", "SUM(T[Value])", false)]);
     var large = Table("a?b", [new("m1", "Large", new string('x', 140_000), false), new("m2", "Small", "1", false)]);
-    var snapshot = new ModelSnapshot(2, "test", "Test", DateTimeOffset.UtcNow, [small, large], []);
+    var calculated = Table("calculated", [], "DISTINCT('Fact Doctor'[DoctorKey])");
+    var snapshot = new ModelSnapshot(2, "test", "Test", DateTimeOffset.UtcNow, [small, large, calculated], []);
     await SnapshotWriter.WriteAsync(output, [snapshot]);
     var original = File.ReadAllBytes(Path.Combine(output, "models.json"));
     using var manifest = JsonDocument.Parse(original);
@@ -32,6 +36,14 @@ try
         if (measures.GetArrayLength() == 2)
             Check(measures[0].GetProperty("daxPath").GetString() != measures[1].GetProperty("daxPath").GetString(), "Large DAX bundles must split");
     }
+    var calculatedDetailPath = tables.EnumerateArray()
+        .Single(table => table.GetProperty("id").GetString() == "calculated")
+        .GetProperty("detailPath").GetString()!;
+    using var calculatedDetail = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, calculatedDetailPath)));
+    var calculatedPath = calculatedDetail.RootElement.GetProperty("calculatedExpressionPath").GetString();
+    Check(!string.IsNullOrWhiteSpace(calculatedPath), "Calculated tables must publish a lazy expression path");
+    using var calculatedExpression = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, calculatedPath!)));
+    Check(calculatedExpression.RootElement.GetProperty("expression").GetString() == "DISTINCT('Fact Doctor'[DoctorKey])", "Calculated expression must retain its original DAX");
     await SnapshotWriter.WriteAsync(output, [snapshot with { CapturedAt = DateTimeOffset.UtcNow.AddDays(3) }]);
     Check(!original.SequenceEqual(File.ReadAllBytes(Path.Combine(output, "models.json"))), "New generation must publish a new manifest");
     Check(graphBytes.SequenceEqual(File.ReadAllBytes(Path.Combine(output, graphPath))), "Old generation must remain intact for open readers");

@@ -39,6 +39,7 @@ type RawDetail = {
   rowCount: number | null;
   latestProcessedAt: string | null;
   source: { objectName: string | null; kind: string | null } | null;
+  calculatedExpressionPath?: string | null;
   columns: TableDetail['columns'];
   measures: TableDetail['measures'];
   partitions: Array<{
@@ -140,6 +141,7 @@ export const loadTableDetail = async (
     processedAt: raw.latestProcessedAt,
     sourceObject: raw.source?.objectName,
     sourceKind: raw.source?.kind,
+    calculatedExpressionPath: raw.calculatedExpressionPath,
     columns: raw.columns,
     measures: raw.measures,
     partitions: raw.partitions,
@@ -149,3 +151,8 @@ export const loadTableDetail = async (
 export const loadDax = async (path: string, signal?: AbortSignal) =>
   (await getJson<{ expressions: Record<string, string> }>(path, signal))
     .expressions;
+
+export const loadCalculatedExpression = async (
+  path: string,
+  signal?: AbortSignal,
+) => (await getJson<{ expression: string }>(path, signal)).expression;

@@ -166,10 +166,15 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             .ToArray();
         var source = distinctSources.Length switch
         {
+            0 when table.Partitions.Any(partition => partition.SourceType == PartitionSourceType.Calculated)
+                => new SourceSnapshot(null, "CALCULATED"),
             0 => null,
             1 => distinctSources[0],
             _ => new SourceSnapshot("Multiple sources", null),
         };
+        var calculatedExpression = table.Partitions
+            .Select(partition => (partition.Source as CalculatedPartitionSource)?.Expression)
+            .FirstOrDefault(expression => !string.IsNullOrWhiteSpace(expression));
 
         var columns = table.Columns.Select(column => new ColumnSnapshot(
             StableId((column as IMetadataObjectWithLineage)?.LineageTag, tableId, column.Name),
@@ -195,6 +200,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             rowCounts.TryGetValue(table.Name, out var rowCount) ? rowCount : null,
             latestProcessedAt,
             source,
+            calculatedExpression,
             columns,
             measures,
             partitions);
@@ -215,7 +221,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         {
             QueryPartitionSource query => ExtractSqlObject(query.Query),
             MPartitionSource m => ExtractMObject(m.Expression),
-            CalculatedPartitionSource => partition.Table.Name,
+            CalculatedPartitionSource => null,
             _ => null,
         };
 

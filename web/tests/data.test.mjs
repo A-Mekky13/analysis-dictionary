@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { rankSearch } from '../lib/search.ts';
-import { loadModelOptions, loadSearch, loadDax } from '../lib/model-loader.ts';
+import {
+  loadCalculatedExpression,
+  loadDax,
+  loadModelOptions,
+  loadSearch,
+  loadTableDetail,
+} from '../lib/model-loader.ts';
 import {
   clampVirtualScroll,
   isCurrentFieldReveal,
@@ -10,7 +16,7 @@ import {
   sortPartitions,
 } from '../lib/catalog-utils.ts';
 
-test('bounded search preserves ranking and hidden filtering over a large index', () => {
+test('search prioritizes tables and preserves every matching result', () => {
   const entries = Array.from({ length: 12000 }, (_, i) => ({
     type: ['table', 'measure', 'column'][i % 3],
     name:
@@ -23,7 +29,8 @@ test('bounded search preserves ranking and hidden filtering over a large index',
   for (const query of ['', 'Sales', ' sales ', 'total', 'missing']) {
     for (const showHidden of [false, true]) {
       const text = query.trim().toLowerCase();
-      const rank = { table: 0, measure: 1, column: 2 };
+      const rank = { table: 0, measure: 100, column: 200 };
+      const queryTokens = text.split(' ');
       const expected = !text
         ? []
         : entries
@@ -35,14 +42,20 @@ test('bounded search preserves ranking and hidden filtering over a large index',
             .map((entry) => ({
               ...entry,
               score:
+                rank[entry.type] +
                 (entry.normalizedName === text
                   ? 0
                   : entry.normalizedName.startsWith(text)
                     ? 10
-                    : 20) + rank[entry.type],
+                    : queryTokens.every((token) =>
+                          entry.normalizedName
+                            .split(' ')
+                            .some((nameToken) => nameToken.startsWith(token)),
+                        )
+                      ? 20
+                      : 30),
             }))
-            .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
-            .slice(0, 8);
+            .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
       assert.deepEqual(rankSearch(entries, query, showHidden), expected);
     }
   }
@@ -82,6 +95,32 @@ test('search matches every multiword token independent of order and prefers pref
   );
 });
 
+test('table matches lead field prefix matches and are not capped at eight', () => {
+  const entries = [
+    ...Array.from({ length: 10 }, (_, index) => ({
+      type: 'table',
+      name: `CF_FactFeedback ${index}`,
+      normalizedName: `cf_factfeedback ${index}`,
+      tableId: `table-${index}`,
+      tableName: `CF_FactFeedback ${index}`,
+      hidden: false,
+    })),
+    {
+      type: 'measure',
+      name: 'Feedback Count',
+      normalizedName: 'feedback count',
+      tableId: 'feedback',
+      tableName: 'Feedback',
+      hidden: false,
+    },
+  ];
+  const results = rankSearch(entries, 'feedb', true);
+  assert.equal(results.length, 11);
+  assert.deepEqual(results.slice(0, 10).map(({ type }) => type), [
+    ...Array(10).fill('table'),
+  ]);
+});
+
 test('loader revalidates mutable snapshots and caches immutable generations', async (t) => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -91,6 +130,7 @@ test('loader revalidates mutable snapshots and caches immutable generations', as
       models: [],
       entries: [],
       expressions: { m: 'SUM(Table[Amount])' },
+      expression: "DISTINCT('Fact'[Key])",
     });
   });
   const controller = new AbortController();
@@ -99,11 +139,15 @@ test('loader revalidates mutable snapshots and caches immutable generations', as
   const expressions = await loadDax(
     'snapshots/generation/models/example/dax/measure.json',
   );
+  const calculatedExpression = await loadCalculatedExpression(
+    'snapshots/generation/models/example/dax/calculated.json',
+  );
   assert.equal(requests[0].cache, 'no-cache');
   assert.equal(requests[0].signal, controller.signal);
   assert.equal(requests[1].cache, 'no-cache');
   assert.equal(requests[2].cache, 'force-cache');
   assert.equal(expressions.m, 'SUM(Table[Amount])');
+  assert.equal(calculatedExpression, "DISTINCT('Fact'[Key])");
 });
 
 test('loader rejects HTTP and schema errors instead of returning sample data', async (t) => {
@@ -140,6 +184,46 @@ test('compact search expands table references and preserves legacy entries', asy
     Response.json({ schemaVersion: 2, entries: [expected] }),
   );
   assert.deepEqual(await loadSearch('models/old/search.json'), [expected]);
+});
+
+test('table details preserve optional calculated-expression paths', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      schemaVersion: 2,
+      id: 'dim-doctor',
+      name: 'Dim Doctor',
+      rowCount: null,
+      latestProcessedAt: null,
+      source: { objectName: null, kind: 'CALCULATED' },
+      calculatedExpressionPath: 'snapshots/g/dax/dim-doctor-calculated.json',
+      columns: [],
+      measures: [],
+      partitions: [],
+    }),
+  );
+  const detail = await loadTableDetail('snapshots/g/tables/dim-doctor.json');
+  assert.equal(
+    detail.calculatedExpressionPath,
+    'snapshots/g/dax/dim-doctor-calculated.json',
+  );
+  fetch.mock.mockImplementation(async () =>
+    Response.json({
+      schemaVersion: 2,
+      id: 'legacy',
+      name: 'Legacy calculated',
+      rowCount: null,
+      latestProcessedAt: null,
+      source: { objectName: 'Legacy calculated', kind: 'CALCULATED' },
+      columns: [],
+      measures: [],
+      partitions: [],
+    }),
+  );
+  assert.equal(
+    (await loadTableDetail('models/legacy/tables/table.json'))
+      .calculatedExpressionPath,
+    undefined,
+  );
 });
 
 test('local field filtering matches independent words without preserving word order', () => {

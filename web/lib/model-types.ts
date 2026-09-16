@@ -5,5 +5,5 @@ export type Partition = { name: string; rowCount: number | null; processedAt: st
 export type ModelTable = { id: string; name: string; kind: TableKind; hidden?: boolean; x?: number; y?: number; z?: number; detailPath?: string; rowCount?: number | null; processedAt?: string | null; sourceObject?: string | null; sourceKind?: string | null; columns?: Column[]; measures?: Measure[]; partitions?: Partition[] };
 export type ModelLink = { source: string; target: string };
 export type ModelSnapshot = { id: string; name: string; capturedAt: string; searchPath?: string; tables: ModelTable[]; links: ModelLink[] };
-export type TableDetail = { id: string; name: string; rowCount: number | null; processedAt: string | null; sourceObject?: string | null; sourceKind?: string | null; columns: Column[]; measures: Measure[]; partitions: Partition[] };
+export type TableDetail = { id: string; name: string; rowCount: number | null; processedAt: string | null; sourceObject?: string | null; sourceKind?: string | null; calculatedExpressionPath?: string | null; columns: Column[]; measures: Measure[]; partitions: Partition[] };
 export type SearchEntry = { type: 'table' | 'measure' | 'column'; name: string; normalizedName: string; tableId: string; tableName: string; hidden: boolean };
