@@ -33,3 +33,12 @@ DAX collections larger than 128 KiB of serialized JSON are split into individual
 Old generations are retained so open browser sessions can finish loading details. Hosting operations should apply a retention window appropriate to session lifetime (for example 30 days), preserving the active generation. Cleanup is deliberately not coupled to successful extraction. IDs remain unchanged; SHA-256 filenames avoid collisions between IDs containing filesystem-invalid characters.
 
 Partition retrieval selects row-number segments only, rather than transferring every column's segment records. It deduplicates segment identities, sums segments within each column, checks any repeated column totals, and reconciles the complete named partition set with the independently reported table total. Empty partitions retain explicit zero counts; missing metadata is never assumed to mean zero. A concurrent refresh may cause reconciliation to fail; in that case the table's partition counts are omitted for that snapshot.
+# Measure lineage (additive v2 extension)
+
+`graph.json` optionally includes `lineagePath`, pointing to an immutable model-level file loaded only when the measure lineage workspace opens. Older graphs without this property remain supported and show an extraction-required message.
+
+The lineage file contains `schemaVersion: 2`, model `id`, `status` (`complete`, `partial`, or `unavailable`), `nodes`, `edges`, `unresolvedCount`, and optional `warning`. Nodes contain `id`, `name`, `tableId`, `tableName`, and `hidden`. A lineage ID combines the table ID, U+001F, and the existing measure ID to avoid cross-table collisions. Edges use `source` (referenced measure/dependency) and `target` (dependent measure).
+
+The extractor scans measure DAX locally and resolves identifier tokens against the extracted model metadata. Only direct measure-to-measure references are included; column paths, calculation-group effects, dynamic format strings and report usage are excluded. Ambiguous or unsupported references are omitted and marked partial. Complete means no unresolved references were detected within this scope, not equivalence to server evaluation.
+
+The UI defaults to one generation per side and expands up to three independently in either direction, handles shared dependencies/cycles, and displays at most 61 nearest measures with an explicit omitted count. Hidden measures are identified within lineage so dependency chains remain intact (the normal catalog's hidden toggle is not a security boundary).

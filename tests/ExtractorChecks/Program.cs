@@ -8,6 +8,54 @@ try
         id, id, calculatedExpression is null ? "fact" : "calculated", false, null, null,
         calculatedExpression is null ? null : new SourceSnapshot(null, "CALCULATED"),
         calculatedExpression, [], measures, []);
+    var lineageTables = new[] { Table("A", [new("m", "Base", "1", false)]), Table("B", [new("m", "Total", "[Base]", false)]) };
+    var parsedLineage = DaxMeasureLineage.Build(lineageTables);
+    Check(parsedLineage.Status == "complete" && parsedLineage.Edges.Single() == new MeasureLineageEdge(LineageDiscoverer.NodeId("A", "m"), LineageDiscoverer.NodeId("B", "m")), "Local DAX lineage must resolve cross-table references with dependency-to-dependent direction");
+    var escapedTables = new[] {
+        Table("O'Brien", [new("base", "A]B", "1", false)]),
+        Table("Consumer", [new("use", "Use", "VAR x = 1 RETURN 'O''Brien' /* [Fake] */ [A]]B] + [A]]B] // [Fake]\n + LEN(\"[Fake]\") -- [Fake]\n", false)])
+    };
+    var escapedLineage = DaxMeasureLineage.Build(escapedTables);
+    Check(escapedLineage.Status == "complete" && escapedLineage.Edges.Count == 1, "Escaped identifiers, comments, strings, RETURN and repeated references must parse correctly");
+    Check(DaxMeasureLineage.Build([Table("A", [new("x", "X", "[Missing]", false)])]).Status == "partial", "Missing references must flag incomplete lineage");
+    Check(DaxMeasureLineage.Build([Table("A", [new("x", "X", "\"unterminated", false)])]).Status == "partial", "Malformed tokens must flag incomplete lineage");
+    var ambiguousTables = new[] { Table("A", [new("a", "Same", "1", false)]), Table("B", [new("b", "Same", "1", false)]), Table("C", [new("c", "Use", "[Same]", false)]) };
+    Check(DaxMeasureLineage.Build(ambiguousTables) is { Status: "partial", Edges.Count: 0 }, "Duplicate measure names must not select an arbitrary measure");
+    var columns = Table("Data", []) with { Columns = [new("v", "Base", "Int64", false)] };
+    Check(DaxMeasureLineage.Build([.. lineageTables, columns]) is { Status: "partial", Edges.Count: 0 }, "Row-context column collisions must not invent measure edges");
+    var qualified = lineageTables[1] with { Measures = [new("m", "Total", "A[Base] + SUM(Data[Base])", false)] };
+    Check(DaxMeasureLineage.Build([lineageTables[0], qualified, columns]) is { Status: "complete", Edges.Count: 1 }, "Qualified measures and columns must resolve independently");
+    var virtualColumn = lineageTables[1] with { Measures = [new("m", "Total", "SUMX(ADDCOLUMNS(A, \"Base\", 1), [Base])", false)] };
+    Check(DaxMeasureLineage.Build([lineageTables[0], virtualColumn]) is { Status: "partial", Edges.Count: 0 }, "Virtual column aliases must not create false measure dependencies");
+    Console.WriteLine("PASS: local DAX references, direction, escapes, comments, strings, qualification, malformed input and ambiguity");
+    var xml = System.Xml.Linq.XDocument.Parse("""
+        <root xmlns="urn:schemas-microsoft-com:xml-analysis:rowset">
+          <row><DATABASE_NAME>Model</DATABASE_NAME><TABLE>B</TABLE><OBJECT>Total</OBJECT><OBJECT_TYPE>MEASURE</OBJECT_TYPE><REFERENCED_TABLE>A</REFERENCED_TABLE><REFERENCED_OBJECT>Base</REFERENCED_OBJECT><REFERENCED_OBJECT_TYPE>MEASURE</REFERENCED_OBJECT_TYPE></row>
+          <row><DATABASE_NAME>Other</DATABASE_NAME><TABLE>A</TABLE><OBJECT>Base</OBJECT><OBJECT_TYPE>MEASURE</OBJECT_TYPE><REFERENCED_TABLE>B</REFERENCED_TABLE><REFERENCED_OBJECT>Total</REFERENCED_OBJECT><REFERENCED_OBJECT_TYPE>MEASURE</REFERENCED_OBJECT_TYPE></row>
+          <row><OBJECT_TYPE>MEASURE</OBJECT_TYPE><REFERENCED_OBJECT_TYPE>CALC_TABLE</REFERENCED_OBJECT_TYPE></row>
+        </root>
+        """);
+    var dependencies = LineageDiscoverer.Parse(xml, "Model", out var lineageWarning);
+    var lineage = LineageDiscoverer.Resolve(dependencies.Concat(dependencies).ToArray(), lineageTables, lineageWarning);
+    Check(lineage.Status == "complete" && lineage.Edges.Count == 1, "Lineage must scope, filter, and deduplicate rows");
+    Check(lineage.Edges[0].Source == LineageDiscoverer.NodeId("A", "m") && lineage.Edges[0].Target == LineageDiscoverer.NodeId("B", "m"), "Lineage must preserve dependency direction and cross-table IDs");
+    Check(LineageDiscoverer.Resolve([new("B", "Total", "MEASURE", "A", "Missing", "MEASURE")], lineageTables).Status == "partial", "Unresolved measure references must not claim completeness");
+    var faultRejected = false;
+    try { LineageDiscoverer.Parse(System.Xml.Linq.XDocument.Parse("<Envelope><Fault /></Envelope>"), "Model", out _); }
+    catch (InvalidOperationException) { faultRejected = true; }
+    Check(faultRejected, "XMLA faults must produce unavailable lineage, not an empty complete graph");
+    try
+    {
+        LineageDiscoverer.Parse(System.Xml.Linq.XDocument.Parse("<root><Error ErrorCode='123' Description='Unsupported restriction DATABASE_NAME' /></root>"), "Model", out _);
+        throw new Exception("Expected XMLA error");
+    }
+    catch (InvalidOperationException exception)
+    {
+        Check(exception.Message.Contains("123") && exception.Message.Contains("Unsupported restriction"), "XMLA diagnostic must retain code and description");
+    }
+    var diagnostic = LineageDiscoverer.DescribeException(new InvalidOperationException("Request failed", new Exception("Password=secret;Data Source=private; timeout\n15")));
+    Check(diagnostic.Contains("timeout 15") && !diagnostic.Contains("secret") && !diagnostic.Contains("private"), "Diagnostics must retain inner cause, redact connection settings and flatten lines");
+    Check(LineageDiscoverer.SanitizeDiagnostic(new string('x', 2000)).Length <= 801, "Diagnostics must be bounded");
     var small = Table("a/b", [new("m", "Measure", "SUM(T[Value])", false)]);
     var large = Table("a?b", [new("m1", "Large", new string('x', 140_000), false), new("m2", "Small", "1", false)]);
     var calculated = Table("calculated", [], "DISTINCT('Fact Doctor'[DoctorKey])");
@@ -64,6 +112,13 @@ try
         }
         Check(latest.SequenceEqual(File.ReadAllBytes(Path.Combine(output, "models.json"))), "Publication failure must preserve the active manifest");
     }
+    await SnapshotWriter.WriteAsync(output, [snapshot with { Tables = lineageTables, Lineage = lineage }]);
+    using var lineageManifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "models.json")));
+    using var lineageGraph = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, lineageManifest.RootElement.GetProperty("models")[0].GetProperty("graphPath").GetString()!)));
+    Check(!lineageGraph.RootElement.TryGetProperty("nodes", out _), "Lineage nodes must not inflate the initial graph");
+    using var lineageFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, lineageGraph.RootElement.GetProperty("lineagePath").GetString()!)));
+    Check(lineageFile.RootElement.GetProperty("edges").GetArrayLength() == 1 && lineageFile.RootElement.GetProperty("status").GetString() == "complete", "Lazy lineage path must resolve published dependencies");
+    Console.WriteLine("PASS: lineage scope, direction, compound IDs, faults, incomplete references and lazy publication");
     Console.WriteLine("PASS: publication, retained generations, staging failure, empty extraction, filename collisions and split DAX");
 
     var storageRows = """

@@ -20,6 +20,7 @@ import {
   Database,
   EyeOff,
   Focus,
+  GitBranch,
   Info,
   Layers3,
   Maximize2,
@@ -47,6 +48,9 @@ import {
 } from '@/components/premium-graph';
 
 import { rankSearch } from '@/lib/search';
+import { DaxCode } from '@/components/dax-code';
+import { MeasureLineage } from '@/components/measure-lineage';
+import { lineageNodeId } from '@/lib/measure-lineage';
 import {
   clampVirtualScroll,
   isCurrentFieldReveal,
@@ -145,33 +149,6 @@ function FitToScreenIcon() {
       <rect x="3.5" y="5.5" width="17" height="13" rx="1.5" />
       <path d="M9 9H7v2m8-2h2v2M9 15H7v-2m8 2h2v-2" />
     </svg>
-  );
-}
-
-function DaxCode({ code }: { code: string }) {
-  const tokens = code.split(
-    /(\b(?:VAR|RETURN|CALCULATE|CALCULATETABLE|SUMX|SUM|IF|DIVIDE|FILTER|ALL|SELECTEDVALUE|HASONEFILTER|SWITCH|TRUE|FALSE)\b|'[^']+'|\[[^\]]+\])/gi,
-  );
-  return (
-    <code>
-      {tokens.map((token, index) => {
-        const keyword =
-          /^(VAR|RETURN|CALCULATE|CALCULATETABLE|SUMX|SUM|IF|DIVIDE|FILTER|ALL|SELECTEDVALUE|HASONEFILTER|SWITCH|TRUE|FALSE)$/i.test(
-            token,
-          );
-        const reference = /^'[^']+'$|^\[[^\]]+\]$/.test(token);
-        return (
-          <span
-            key={index}
-            className={
-              keyword ? 'dax-keyword' : reference ? 'dax-reference' : undefined
-            }
-          >
-            {token}
-          </span>
-        );
-      })}
-    </code>
   );
 }
 
@@ -331,6 +308,8 @@ export function ModelCatalog() {
     useState<SortDirection>('desc');
   const [showAllConnected, setShowAllConnected] = useState(false);
   const [expandedDaxDialog, setExpandedDaxDialog] = useState(false);
+  const [lineageView, setLineageView] = useState(false);
+  const [lineageTarget, setLineageTarget] = useState<{ id: string; name: string; tableId?: string; hidden?: boolean } | null>(null);
   const [expandedDaxType, setExpandedDaxType] = useState<
     'measure' | 'calculated'
   >('measure');
@@ -399,18 +378,18 @@ export function ModelCatalog() {
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        if (expandedDaxDialog) return;
+        if (expandedDaxDialog || lineageView) return;
         searchInputRef.current?.focus();
       }
       if (event.key === 'Escape') {
-        if (expandedDaxDialog) return;
+        if (expandedDaxDialog || lineageView) return;
         setQuery('');
         searchInputRef.current?.blur();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [expandedDaxDialog]);
+  }, [expandedDaxDialog, lineageView]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 2200);
@@ -656,6 +635,7 @@ export function ModelCatalog() {
     history.replaceState({}, '', url);
   };
   const selectModel = async (id: string) => {
+    setLineageTarget(null); setLineageView(false);
     const option = modelOptions.find((item) => item.id === id);
     if (!option) return;
     modelRequestRef.current?.abort();
@@ -955,14 +935,19 @@ export function ModelCatalog() {
 
   return (
     <main
-      className={`catalog-shell ${selectedTable ? 'panel-open' : 'panel-closed'} ${motionReduced ? 'motion-reduced' : ''}`}
+      className={`catalog-shell ${lineageView ? 'lineage-active' : ''} ${selectedTable ? 'panel-open' : 'panel-closed'} ${motionReduced ? 'motion-reduced' : ''}`}
     >
+
+      <nav className="workspace-switch" aria-label="Workspace view">
+        <button aria-pressed={!lineageView} onClick={() => { if (!lineageView) return; setLineageView(false); if (lineageTarget?.tableId) selectTable(lineageTarget.tableId, 'measure', lineageTarget.name); }}>Tables</button>
+        <button aria-pressed={lineageView} onClick={() => { setExpandedDaxDialog(false); setLineageTarget(current => current ?? { id: '', name: '' }); setLineageView(true); }}>Measure lineage</button>
+      </nav>
       <div className="grain" aria-hidden="true" />
       <div
         className="graph-canvas"
         aria-label="Interactive table relationship graph"
       >
-        {activeModelId && (
+        {activeModelId && !lineageView && (
           <PremiumGraph
             key={activeModelId}
             ref={graphRef}
@@ -987,6 +972,7 @@ export function ModelCatalog() {
             DICTIONARY
           </span>
         </div>
+
         <div className="topbar-meta">
           <span className={`data-mode ${dataMode}`}>
             {dataMode === 'extracted' ? 'Extracted snapshot' : 'Sample data'}
@@ -995,7 +981,7 @@ export function ModelCatalog() {
           <span>{activeModel.links.length} relationships</span>
         </div>
       </header>
-      <section className="control-stack" aria-label="Model and table controls">
+      <section inert={lineageView} className="control-stack" aria-label="Model and table controls">
         <div
           className={`model-picker ${modelMenuOpen ? 'open' : ''}`}
           ref={modelPickerRef}
@@ -1202,7 +1188,7 @@ export function ModelCatalog() {
         </div>
       )}
       {selectedTable && (
-        <aside key={selectedId} className="detail-panel">
+        <aside inert={lineageView} key={selectedId} className="detail-panel">
           <div className="panel-heading">
             <div>
               <span className={`kind-chip ${selectedTable.kind}`}>
@@ -1398,6 +1384,9 @@ export function ModelCatalog() {
                       {expandedMeasure?.name}
                     </span>
                     <div>
+                      <button aria-label="Open measure lineage" title="Explore measure lineage" onClick={() => {
+                        if (expandedMeasure && selectedDetail) { setLineageTarget({ id: lineageNodeId(selectedDetail.id, expandedMeasure.id), name: expandedMeasure.name, tableId: selectedDetail.id, hidden: !!(expandedMeasure.hidden || selectedTable?.hidden) }); setLineageView(true); }
+                      }}><GitBranch size={14} /></button>
                       <button
                         aria-label="Open expanded DAX reading view"
                         onClick={(event) => {
@@ -1506,6 +1495,7 @@ export function ModelCatalog() {
           )}
         </aside>
       )}
+      {lineageTarget && <div className="lineage-host" hidden={!lineageView}><MeasureLineage key={activeModel.id} path={activeModel.lineagePath} initialId={lineageTarget.id} initialName={lineageTarget.name} tables={activeModel.tables} showHidden={showHidden} onShowHiddenChange={value => { setShowHidden(value); if (!value && lineageTarget?.hidden) setLineageTarget({id:"",name:""}); }} preferredTableId={selectedId} motionReduced={motionReduced} onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })} /></div>}
       {expandedDaxDialog && dialogTitle && (
         <div className="dax-dialog-backdrop" role="presentation">
           <dialog
