@@ -1,8 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Focus,
+  Eye,
+  EyeOff,
+  FileCode2,
   Check,
   Code,
   Copy,
@@ -15,8 +19,12 @@ import {
 import { loadDax, loadLineage, loadTableDetail } from '@/lib/model-loader';
 import {
   lineageNeighborhood,
+  searchLineageMeasures,
+  lineageHoverTrace,
   lineageNodeId,
   visibleLineage,
+  groupLineageLeaves,
+  orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageBypassPath,
 } from '@/lib/measure-lineage';
 import type {
   LineageNode,
@@ -26,8 +34,11 @@ import type {
 import { DaxCode } from './dax-code';
 import { FloatingDax } from './floating-dax';
 import './measure-lineage.css';
+import { useDiagramZoom } from '@/lib/use-diagram-zoom';
+import { FitToScreenIcon } from './fit-to-screen-icon';
 
 type Props = {
+  active: boolean;
   path?: string;
   initialId: string;
   initialName: string;
@@ -38,7 +49,14 @@ type Props = {
   onShowHiddenChange: (value: boolean) => void;
   onSelect: (node: LineageNode) => void;
 };
-type Positioned = LineageNode & { x: number; y: number; opacity: number };
+type Positioned = LineageNode & {
+  level: number;
+  x: number;
+  y: number;
+  opacity: number;
+  height: number;
+  members?: LineageNode[];
+};
 type Frame = {
   nodes: Positioned[];
   edges: { source: string; target: string }[];
@@ -48,6 +66,7 @@ type Frame = {
 const empty: Frame = { nodes: [], edges: [], width: 800, height: 400 };
 
 export function MeasureLineage({
+  active,
   path,
   initialId,
   motionReduced,
@@ -59,12 +78,19 @@ export function MeasureLineage({
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const pan = useRef<{ id: number; x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const [panning, setPanning] = useState(false);
+  const lastCanvasClick = useRef<{ x: number; y: number; time: number } | null>(null);
   const [data, setData] = useState<LineageSnapshot>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const root = initialId;
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
   const [up, setUp] = useState(1),
     [down, setDown] = useState(1);
+  const [focusSelected, setFocusSelected] = useState(true);
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [hover, setHover] = useState('');
@@ -80,14 +106,37 @@ export function MeasureLineage({
   >([]);
   const [frame, setFrame] = useState<Frame>(empty);
   const frameRef = useRef(frame);
+  const centeredRoot = useRef('');
+  const enteringView = useRef(true);
+  const scaleRef = useRef(scale);
+  const pendingCamera = useRef<{ left: number; top: number; completedRoot?: string } | null>(null);
+  useLayoutEffect(() => {
+    scaleRef.current = scale;
+    if (active && pendingCamera.current && viewport.current?.clientWidth) {
+      const { left, top, completedRoot } = pendingCamera.current;
+      viewport.current.scrollTo({ left, top, behavior: 'instant' });
+      if (completedRoot) centeredRoot.current = completedRoot;
+      pendingCamera.current = null;
+    }
+  }, [frame, scale, active]);
+  useLayoutEffect(() => {
+    if (!active) {
+      centeredRoot.current = '';
+      enteringView.current = true;
+      pendingCamera.current = null;
+      return;
+    }
+    const el = viewport.current;
+    if (el) setSize({ width: el.clientWidth, height: el.clientHeight });
+  }, [active]);
 
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;
-    const observer = new ResizeObserver(([entry]) =>
+    const observer = new ResizeObserver(() =>
       setSize({
-        width: entry.contentRect.width,
-        height: entry.contentRect.height,
+        width: el.clientWidth,
+        height: el.clientHeight,
       }),
     );
     observer.observe(el);
@@ -135,40 +184,94 @@ export function MeasureLineage({
   );
   const target = useMemo<Frame>(() => {
     if (!view?.nodes.length) return empty;
-    const levels = [...new Set(view.nodes.map((n) => n.level))].sort(
+    const grouped = groupLineageLeaves(view, expandedGroups);
+    grouped.nodes = orderLineagePeers(grouped.nodes, grouped.edges);
+    const levels = [...new Set(grouped.nodes.map((n) => n.level))].sort(
       (a, b) => a - b,
     );
-    const height = Math.max(
-      340,
-      ...levels.map(
-        (level) => view.nodes.filter((n) => n.level === level).length * 94 + 80,
-      ),
+    const indents = lineagePeerIndents(grouped.nodes,grouped.edges);
+    const columns = new Map<number,number>();
+    let boardWidth=60;
+    for(const level of levels) {
+      columns.set(level,boardWidth);
+      const ids=new Set(grouped.nodes.filter(n=>n.level===level).map(n=>n.id));
+      const lanes=grouped.edges.filter(e=>ids.has(e.source)&&ids.has(e.target)).length;
+      boardWidth+=290+lanes*14+Math.max(0,...grouped.nodes.filter(n=>n.level===level).map(n=>indents.get(n.id)??0));
+    }
+    const rowGaps=new Map(levels.map(level=>[level,22+8*Math.max(0,...grouped.nodes.filter(n=>n.level===level).map(n=>grouped.edges.filter(e=>e.target===n.id).length-1))]));
+    const totals = new Map(
+      levels.map((level) => [
+        level,
+        grouped.nodes
+          .filter((n) => n.level === level)
+          .reduce((sum, n) => sum + n.height + (rowGaps.get(level) ?? 22), 0),
+      ]),
     );
+    const height = Math.max(340, ...[...totals.values()].map((h) => h + 80));
     return {
-      width: levels.length * 290 + 60,
+      width: boardWidth,
       height,
-      edges: view.edges,
-      nodes: view.nodes.map((node) => {
-        const peers = view.nodes.filter((n) => n.level === node.level);
+      edges: grouped.edges,
+      nodes: grouped.nodes.map((node) => {
+        const peers = grouped.nodes.filter((n) => n.level === node.level);
+        const before = peers
+          .slice(
+            0,
+            peers.findIndex((n) => n.id === node.id),
+          )
+          .reduce((sum, n) => sum + n.height + (rowGaps.get(node.level) ?? 22), 0);
         return {
           ...node,
           opacity: 1,
-          x: levels.indexOf(node.level) * 290 + 60,
-          y:
-            (height - peers.length * 94) / 2 +
-            peers.findIndex((n) => n.id === node.id) * 94,
+          x: columns.get(node.level)! + (indents.get(node.id) ?? 0),
+          y: (height - totals.get(node.level)!) / 2 + before,
         };
       }),
     };
-  }, [view]);
-  useEffect(() => {
+  }, [view, expandedGroups]);
+  useLayoutEffect(() => {
+    const visibleViewport = viewport.current;
+    if (!active || !visibleViewport?.clientWidth || !visibleViewport.clientHeight ||
+        size.width !== visibleViewport.clientWidth || size.height !== visibleViewport.clientHeight) return;
     const from = {
       ...frameRef.current,
       nodes: frameRef.current.nodes.filter((n) => showHidden || !n.hidden),
     };
-    if (motionReduced || !from.nodes.length) {
+    const el = viewport.current;
+    const node = target.nodes.find(n => n.id === root);
+    const shouldCenter = !!(node && el?.clientWidth && centeredRoot.current !== root);
+    const fromScale = scaleRef.current;
+    let toScale = fromScale;
+    let toX = 0, toY = 0;
+    const fromX = (el?.scrollLeft ?? 0) / fromScale;
+    const fromY = ((el?.scrollTop ?? 40) - 40) / fromScale;
+    if (shouldCenter && node && el) {
+      toX = node.x + 110;
+      toY = node.y + node.height / 2;
+      const left = Math.min(...target.nodes.map(n => n.x));
+      const right = Math.max(...target.nodes.map(n => n.x + 220));
+      const top = Math.min(...target.nodes.map(n => n.y));
+      const bottom = Math.max(...target.nodes.map(n => n.y + n.height));
+      toScale = Math.max(0.85, Math.min(1,
+        (el.clientWidth - 64) / (2 * Math.max(toX - left, right - toX) + 48),
+        (el.clientHeight - 80) / (2 * Math.max(toY - top, bottom - toY) + 24)));
+      el.scrollTo({ left: el.scrollLeft, top: el.scrollTop, behavior: 'instant' });
+    }
+    const moveCamera = (ease: number) => {
+      if (!shouldCenter) return;
+      const zoom = fromScale + (toScale - fromScale) * ease;
+      setScale(zoom);
+      pendingCamera.current = {
+        left: (fromX + (toX - fromX) * ease) * zoom,
+        top: (fromY + (toY - fromY) * ease) * zoom + 40,
+        completedRoot: ease === 1 ? root : undefined,
+      };
+    };
+    if (motionReduced || !from.nodes.length || enteringView.current) {
+      enteringView.current = false;
+      moveCamera(1);
       frameRef.current = target;
-      setFrame(target);
+      setFrame({ ...target });
       return;
     }
     const old = new Map(from.nodes.map((n) => [n.id, n]));
@@ -206,13 +309,14 @@ export function MeasureLineage({
               width: from.width + (target.width - from.width) * ease,
               height: from.height + (target.height - from.height) * ease,
             };
+      moveCamera(ease);
       frameRef.current = value;
       setFrame(value);
       if (t < 1) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [target, motionReduced, showHidden]);
+  }, [target, motionReduced, showHidden, root, size, active]);
   useEffect(() => {
     if (!drawer || !current) return;
     const controller = new AbortController();
@@ -250,28 +354,17 @@ export function MeasureLineage({
     setSearchOpen(false);
     setHover('');
   };
-  const results = useMemo(() => {
-    const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    return (visibleData?.nodes ?? [])
-      .filter((n) =>
-        words.every((w) =>
-          (n.name + ' ' + n.tableName).toLowerCase().includes(w),
-        ),
-      )
-      .sort(
-        (a, b) =>
-          Number(b.tableId === preferredTableId) -
-            Number(a.tableId === preferredTableId) ||
-          a.name.localeCompare(b.name),
-      )
-      .slice(0, 30);
-  }, [visibleData, query, preferredTableId]);
-  const related = new Set([
-    hover,
-    ...frame.edges
-      .filter((e) => e.source === hover || e.target === hover)
-      .flatMap((e) => [e.source, e.target]),
-  ]);
+  const results = useMemo(
+    () => searchLineageMeasures(visibleData?.nodes ?? [], query, preferredTableId),
+    [visibleData, query, preferredTableId],
+  );
+  const positions = new Map(frame.nodes.map(node => [node.id, node]));
+  const columnRights = new Map<number,number>();
+  for(const node of frame.nodes) columnRights.set(node.level, Math.max(columnRights.get(node.level) ?? 0,node.x+220));
+  const routeSlots = lineageRouteSlots(frame.nodes, frame.edges);
+  const focusedEdges = frame.edges.filter(edge => { const a=positions.get(edge.source), b=positions.get(edge.target); return a && b && (!focusSelected || isFocusedLineageEdge(a.level,b.level)); });
+  const hoverTrace = lineageHoverTrace(focusedEdges, hover);
+  const related = hoverTrace.nodes;
   const zoomTo = (value: number, center = false) => {
     const next = Math.max(0.15, Math.min(2.5, value));
     const el = viewport.current;
@@ -279,31 +372,53 @@ export function MeasureLineage({
     const worldX =
       (el.scrollLeft +
         size.width / 2 -
-        Math.max(size.width, frame.width * scale) / 2) /
+        (size.width + frame.width * scale) / 2) /
       scale;
     const worldY =
       (el.scrollTop +
         size.height / 2 -
-        Math.max(size.height, frame.height * scale + 100) / 2 -
+        (size.height + frame.height * scale + 40) / 2 -
         20) /
       scale;
     setScale(next);
     requestAnimationFrame(() =>
       el.scrollTo({
         left: center
-          ? 0
+          ? frame.width * next / 2
           : worldX * next +
-            Math.max(size.width, frame.width * next) / 2 -
+            (size.width + frame.width * next) / 2 -
             size.width / 2,
         top: center
-          ? 0
+          ? frame.height * next / 2 + 40
           : worldY * next +
-            Math.max(size.height, frame.height * next + 100) / 2 +
+            (size.height + frame.height * next + 40) / 2 +
             20 -
             size.height / 2,
         behavior: 'instant',
       }),
     );
+  };
+  useDiagramZoom(active, factor => zoomTo(scale * factor));
+  const fitScale = Math.max(0.15, Math.min(1, (size.width - 40) / frame.width, (size.height - 100) / frame.height));
+  const toggleCanvasZoom = (clientX: number, clientY: number) => {
+    const el = viewport.current;
+    if (!el) return;
+    if (scale > fitScale + 0.01) {
+      zoomTo(fitScale, true);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    // Coordinates relative to the board's top-left, before changing scale.
+    const x = (el.scrollLeft + clientX - rect.left - size.width / 2) / scale;
+    const y = (el.scrollTop + clientY - rect.top - size.height / 2 - 40) / scale;
+    // Keep the zoom step proportional to the diagram, even for tall branches.
+    const next = Math.min(1.5, fitScale * 1.65);
+    setScale(next);
+    requestAnimationFrame(() => el.scrollTo({
+      left: x * next,
+      top: y * next + 40,
+      behavior: 'instant',
+    }));
   };
   const previous = history.findLastIndex((h) => showHidden || !h.node.hidden);
   const depthControl = (
@@ -342,6 +457,7 @@ export function MeasureLineage({
       aria-label="Measure lineage"
     >
       <div className="lineage-toolbar">
+        {expandedGroups.size > 0 && <button aria-label="Restore compact groups" title="Restore compact groups" onClick={() => setExpandedGroups(new Set())}><Minus size={16}/></button>}
         <button
           aria-label="Previous measure"
           title="Previous measure"
@@ -392,18 +508,19 @@ export function MeasureLineage({
                   <small>{n.tableName}</small>
                 </button>
               ))}
-              {!results.length && <p>No measures found.</p>}
+              {!results.length && <output className="lineage-search-empty">No measures found.</output>}
             </div>
           )}
         </div>
-        <label className="lineage-hidden">
-          <input
-            type="checkbox"
-            checked={showHidden}
-            onChange={(e) => onShowHiddenChange(e.target.checked)}
-          />
-          Show hidden objects
-        </label>
+        <div className="lineage-options">
+          <button type="button" aria-label="Focus selected measure" aria-pressed={focusSelected}
+            title="Focus selected measure: hide same-level and bypass connections"
+            onClick={() => setFocusSelected(value => !value)}><Focus size={18} /></button>
+          <button type="button" aria-label="Show hidden objects" aria-pressed={showHidden}
+            title="Show hidden objects" onClick={() => onShowHiddenChange(!showHidden)}>
+            {showHidden ? <Eye size={18} /> : <EyeOff size={18} />}
+          </button>
+        </div>
       </div>
       <div className="lineage-stage">
         <div className="lineage-zoom" aria-label="Lineage zoom controls">
@@ -424,20 +541,11 @@ export function MeasureLineage({
             <Plus size={17} />
           </button>
           <button
-            title="Fit view"
-            aria-label="Fit view"
-            onClick={() =>
-              zoomTo(
-                Math.min(
-                  1,
-                  (size.width - 40) / frame.width,
-                  (size.height - 100) / frame.height,
-                ),
-                true,
-              )
-            }
+            title="Fit to screen"
+            aria-label="Fit to screen"
+            onClick={() => zoomTo(fitScale, true)}
           >
-            <Maximize2 size={17} />
+            <FitToScreenIcon />
           </button>
         </div>
         {current && (
@@ -448,8 +556,52 @@ export function MeasureLineage({
         )}
         <div
           ref={viewport}
-          className="lineage-viewport"
-          aria-label="Lineage diagram; scroll to explore"
+          className={'lineage-viewport' + (current ? ' can-pan' : '') + (panning ? ' is-panning' : '')}
+          aria-label="Lineage diagram; drag empty space or scroll to explore"
+          onPointerDown={event => {
+            if (event.pointerType === 'touch' || event.button !== 0 || !current ||
+                (event.target as HTMLElement).closest('button, input, a, .lineage-leaf-group')) return;
+            const el = event.currentTarget;
+            if (el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight) return;
+            // Cancel any automatic centering before handing control to the user.
+            el.scrollTo({ left: el.scrollLeft, top: el.scrollTop, behavior: 'instant' });
+            pan.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false };
+            el.setPointerCapture(event.pointerId);
+            setPanning(true);
+            event.preventDefault();
+          }}
+          onPointerMove={event => {
+            const start = pan.current;
+            if (!start || start.id !== event.pointerId) return;
+            if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) start.moved = true;
+            if (!start.moved) return;
+            event.currentTarget.scrollTo({
+              left: start.left - (event.clientX - start.x),
+              top: start.top - (event.clientY - start.y),
+              behavior: 'instant',
+            });
+          }}
+          onPointerUp={event => {
+            const start = pan.current;
+            if (!start || start.id !== event.pointerId) return;
+            const clicked = !start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 5;
+            pan.current = null;
+            setPanning(false);
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+            if (clicked) {
+              const previousClick = lastCanvasClick.current;
+              const now = performance.now();
+              if (previousClick && now - previousClick.time < 400 &&
+                  Math.hypot(event.clientX - previousClick.x, event.clientY - previousClick.y) < 8) {
+                lastCanvasClick.current = null;
+                toggleCanvasZoom(event.clientX, event.clientY);
+              } else {
+                lastCanvasClick.current = { x: event.clientX, y: event.clientY, time: now };
+              }
+            } else lastCanvasClick.current = null;
+          }}
+          onPointerCancel={() => { pan.current = null; setPanning(false); }}
+          onLostPointerCapture={() => { pan.current = null; setPanning(false); }}
         >
           {!path || data?.status === 'unavailable' ? (
             <p className="lineage-message">
@@ -479,8 +631,8 @@ export function MeasureLineage({
             <div
               className="lineage-board-space"
               style={{
-                width: Math.max(size.width, frame.width * scale),
-                height: Math.max(size.height, frame.height * scale + 100),
+                width: (size.width + frame.width * scale),
+                height: (size.height + frame.height * scale + 40),
               }}
             >
               <div
@@ -510,41 +662,24 @@ export function MeasureLineage({
                     </marker>
                   </defs>
                   {frame.edges.map((e) => {
-                    const a = frame.nodes.find((n) => n.id === e.source),
-                      b = frame.nodes.find((n) => n.id === e.target);
+                    const a = positions.get(e.source), b = positions.get(e.target);
                     if (!a || !b) return null;
-                    const forward = b.x > a.x,
-                      x1 = a.x + (forward ? 220 : 0),
-                      x2 = b.x + (forward ? 0 : 220),
-                      bend = forward ? 40 : -40;
+                    const slot = routeSlots.get(JSON.stringify([e.source,e.target]));
+                    const bypass = a.level < 0 && b.level > 0;
+                    const bypassPath = bypass ? lineageBypassPath(a,b,columnRights.get(a.level)!, Math.min(...frame.nodes.filter(n=>n.level===b.level).map(n=>n.x)), Math.min(...frame.nodes.map(n=>n.y))-20,slot?.inputIndex??0,slot?.inputCount??1) : undefined;
+                    const path = bypassPath ?? lineageEdgePath(a, b, slot?.lane ?? 0, columnRights.get(a.level), slot?.inputIndex ?? 0, slot?.inputCount ?? 1);
                     return (
                       <path
                         key={JSON.stringify([e.source, e.target])}
-                        d={
-                          'M' +
-                          x1 +
-                          ',' +
-                          (a.y + 36) +
-                          ' C' +
-                          (x1 + bend) +
-                          ',' +
-                          (a.y + 36) +
-                          ' ' +
-                          (x2 - bend) +
-                          ',' +
-                          (b.y + 36) +
-                          ' ' +
-                          x2 +
-                          ',' +
-                          (b.y + 36)
-                        }
+                        d={path}
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="1.4"
+                        strokeWidth={a.level === b.level || bypass ? 1 : 1.4}
+                        style={{transition:motionReduced ? "none" : "opacity 250ms ease-in-out", color:(a.level === b.level || bypass) && !hoverTrace.edges.has(JSON.stringify([e.source, e.target])) ? "#b5b5aa" : undefined}}
                         markerEnd="url(#lineage-arrow)"
                         opacity={
-                          Math.min(a.opacity, b.opacity) *
-                          (hover && e.source !== hover && e.target !== hover
+                          (focusSelected && !isFocusedLineageEdge(a.level,b.level) ? 0 : 1) * Math.min(a.opacity, b.opacity) *
+                          (hover && !hoverTrace.edges.has(JSON.stringify([e.source, e.target]))
                             ? 0.15
                             : 1)
                         }
@@ -554,52 +689,109 @@ export function MeasureLineage({
                 </svg>
                 {frame.nodes
                   .filter((n) => showHidden || !n.hidden)
-                  .map((n) => (
-                    <div
-                      key={n.id}
-                      className={
-                        'lineage-node-position ' +
-                        (n.id === root ? 'is-root' : '')
-                      }
-                      style={{
-                        transform: 'translate(' + n.x + 'px,' + n.y + 'px)',
-                        opacity:
-                          n.opacity * (hover && !related.has(n.id) ? 0.25 : 1),
-                        pointerEvents: n.opacity < 0.5 ? 'none' : undefined,
-                      }}
-                    >
-                      <button
-                        className={
-                          'lineage-node ' + (n.id === root ? 'is-root' : '')
-                        }
-                        onClick={() => focus(n)}
-                        onMouseEnter={() => setHover(n.id)}
-                        onMouseLeave={() => setHover('')}
-                        onFocus={() => setHover(n.id)}
-                        onBlur={() => setHover('')}
-                        aria-current={n.id === root ? 'true' : undefined}
-                        aria-label={'Explore ' + n.tableName + ': ' + n.name}
-                        title={n.tableName + ' · ' + n.name}
+                  .map((n) =>
+                    n.members ? (
+                      <section
+                        key={n.id}
+                        className="lineage-leaf-group"
+                        style={{
+                          transform: 'translate(' + n.x + 'px,' + n.y + 'px)',
+                          height: n.height,
+                          opacity: n.opacity * (hover && !related.has(n.id) ? 0.25 : 1),
+                        }}
+                        aria-label={n.name}
                       >
-                        <small>
-                          {n.tableName}
-                          {n.hidden ? ' · Hidden' : ''}
-                        </small>
-                        <strong>{n.name}</strong>
-                      </button>
-                      {n.id === root && (
+                        <header>
+                          <span>{n.name}</span>
+                          <button
+                            title="Expand all measures"
+                            aria-label="Expand all measures"
+                            onClick={() =>
+                              setExpandedGroups(
+                                (previous) =>
+                                  new Set([
+                                    ...previous,
+                                    n.id.slice('leaf-group:'.length),
+                                  ]),
+                              )
+                            }
+                          >
+                            <Maximize2 size={13} />
+                          </button>
+                        </header>
+                        <div className="lineage-leaf-rows">
+                          {n.members
+                            .filter((member) => showHidden || !member.hidden)
+                            .map((member) => (
+                              <button
+                                key={member.id}
+                                onClick={() => focus(member)}
+                                onMouseEnter={() => setHover(n.id)}
+                                onMouseLeave={() => setHover('')}
+                                onFocus={() => setHover(n.id)}
+                                onBlur={() => setHover('')}
+                                title={member.tableName + ' · ' + member.name}
+                                aria-label={
+                                  'Explore ' +
+                                  member.tableName +
+                                  ': ' +
+                                  member.name
+                                }
+                              >
+                                <span>{member.name}</span>
+                                <small>{member.tableName}</small>
+                              </button>
+                            ))}
+                        </div>
+                      </section>
+                    ) : (
+                      <div
+                        key={n.id}
+                        className={
+                          'lineage-node-position ' +
+                          (n.id === root ? 'is-root' : '')
+                        }
+                        style={{
+                          transform: 'translate(' + n.x + 'px,' + n.y + 'px)',
+                          opacity:
+                            n.opacity *
+                            (hover && !related.has(n.id) ? 0.25 : 1),
+                          pointerEvents: n.opacity < 0.5 ? 'none' : undefined,
+                        }}
+                      >
                         <button
-                          className="lineage-open-dax"
-                          title="View DAX"
-                          aria-label="View DAX"
-                          aria-expanded={drawer}
-                          onClick={() => setDrawer((v) => !v)}
+                          className={
+                            'lineage-node ' + (n.id === root ? 'is-root' : '')
+                          }
+                          onClick={() => focus(n)}
+                          onMouseEnter={() => setHover(n.id)}
+                          onMouseLeave={() => setHover('')}
+                          onFocus={() => setHover(n.id)}
+                          onBlur={() => setHover('')}
+                          aria-current={n.id === root ? 'true' : undefined}
+                          aria-label={'Explore ' + n.tableName + ': ' + n.name}
+                          title={n.tableName + ' · ' + n.name}
                         >
-                          <Code size={16} />
+                          <small>
+                            {n.tableName}
+                            {n.hidden ? ' · Hidden' : ''}
+                          </small>
+                          <strong>{n.name}</strong>
                         </button>
-                      )}
-                    </div>
-                  ))}
+                        {n.id === root && (
+                          <button
+                            className="lineage-open-dax"
+                            title="View DAX"
+                            aria-label="View DAX"
+                            aria-expanded={drawer}
+                            onClick={() => setDrawer((v) => !v)}
+                          >
+                            <FileCode2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    ),
+                  )}
               </div>
             </div>
           )}

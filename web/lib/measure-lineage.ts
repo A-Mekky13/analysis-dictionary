@@ -23,6 +23,8 @@ export function lineageNeighborhood(data: LineageSnapshot, root: string, up: num
       const next: string[] = [];
       for (const id of frontier) for (const neighbor of adjacency.get(id) ?? []) {
         if (visited.has(neighbor)) continue;
+        // A node assigned upstream cannot act as a downstream bridge through a cycle.
+        if (sign > 0 && (levels.get(neighbor) ?? 0) < 0) continue;
         visited.add(neighbor);
         next.push(neighbor);
         if (!levels.has(neighbor)) levels.set(neighbor, generation * sign);
@@ -52,4 +54,165 @@ export function visibleLineage(data: LineageSnapshot, showHidden: boolean): Line
   const nodes = data.nodes.filter(node => !node.hidden);
   const ids = new Set(nodes.map(node => node.id));
   return {...data, nodes, edges: data.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target))};
+}
+type Neighborhood = ReturnType<typeof lineageNeighborhood>;
+export type GroupedLineageNode = Neighborhood['nodes'][number] & { members?: Neighborhood['nodes']; height: number };
+/** Only group terminal siblings with the same inward connections. Branches stay explicit. */
+export function groupLineageLeaves(view: Neighborhood, expanded: ReadonlySet<string> = new Set()) {
+  const buckets = new Map<string, Neighborhood['nodes']>();
+  for (const node of view.nodes) {
+    if (!node.level) continue;
+    const outward = view.edges.some(e => node.level > 0 ? e.source === node.id : e.target === node.id);
+    if (outward) continue;
+    const inward = view.edges.filter(e => node.level > 0 ? e.target === node.id : e.source === node.id)
+      .map(e => node.level > 0 ? e.source : e.target).sort();
+    const key = JSON.stringify([node.level, inward]);
+    buckets.set(key, [...(buckets.get(key) ?? []), node]);
+  }
+  const proxies = new Map<string,string>();
+  const groups: GroupedLineageNode[] = [];
+  for (const [key,members] of buckets) {
+    if (members.length < 3 || view.nodes.filter(n => n.level === members[0].level).length <= 6 || expanded.has(key)) continue;
+    const id = 'leaf-group:' + key;
+    members.forEach(n=>proxies.set(n.id,id));
+    groups.push({...members[0],id,name:members.length+' measures',hidden:false,members,height:40+Math.min(6,members.length)*36});
+  }
+  const nodes: GroupedLineageNode[] = [...view.nodes.filter(n=>!proxies.has(n.id)).map(n=>({...n,height:72})),...groups];
+  const edges = [...new Map(view.edges.map(e=>{
+    const edge={source:proxies.get(e.source)??e.source,target:proxies.get(e.target)??e.target};
+    return [JSON.stringify(edge),edge] as const;
+  })).values()];
+  return {nodes,edges};
+}
+
+/** Stable topological ordering within each existing generation; cycles retain a deterministic order. */
+export function orderLineagePeers<T extends { id: string; level: number }>(nodes: T[], edges: {source:string;target:string}[]): T[] {
+  const result: T[] = [];
+  for (const level of [...new Set(nodes.map(n=>n.level))].sort((a,b)=>a-b)) {
+    const remaining = new Map(nodes.filter(n=>n.level===level).map(n=>[n.id,n]));
+    let preferred: string[] = [];
+    while(remaining.size) {
+      const ready = [...remaining.keys()].filter(id=>!edges.some(e=>e.target===id && e.source!==id && remaining.has(e.source)));
+      const id = preferred.find(id=>ready.includes(id)) ?? ready[0] ?? remaining.keys().next().value!;
+      result.push(remaining.get(id)!);remaining.delete(id);
+      preferred=edges.filter(e=>e.source===id).map(e=>e.target);
+    }
+  }
+  return result;
+}
+
+/** Indentation signals peer dependencies, not another generation. Bound long chains. */
+export function lineagePeerIndents(nodes: {id:string;level:number}[], edges: {source:string;target:string}[]) {
+  const offsets=new Map<string,number>();
+  for(const node of orderLineagePeers(nodes,edges)) {
+    const parents=edges.filter(e=>e.target===node.id && nodes.some(n=>n.id===e.source && n.level===node.level));
+    offsets.set(node.id, parents.length ? Math.min(72,36+Math.max(0,...parents.map(e=>offsets.get(e.source)??0))) : 0);
+  }
+  return offsets;
+}
+function roundedRoute(points: [number,number][]) {
+  let path = 'M '+points[0].join(' ');
+  for(let i=1;i<points.length-1;i++) {
+    const prev=points[i-1],at=points[i],next=points[i+1];
+    const before=Math.hypot(at[0]-prev[0],at[1]-prev[1]),after=Math.hypot(next[0]-at[0],next[1]-at[1]);
+    const radius=Math.min(7,before/2,after/2);
+    if(!radius) { path+=' L '+at.join(' ');continue; }
+    const entry=[at[0]+(prev[0]-at[0])*radius/before,at[1]+(prev[1]-at[1])*radius/before];
+    const exit=[at[0]+(next[0]-at[0])*radius/after,at[1]+(next[1]-at[1])*radius/after];
+    path+=' L '+entry.join(' ')+' Q '+at.join(' ')+' '+exit.join(' ');
+  }
+  return path+' L '+points[points.length-1].join(' ');
+}
+export function lineageEdgePath(a: {x:number;y:number;height:number;level:number}, b: {x:number;y:number;height:number;level:number}, lane = 0, columnRight = Math.max(a.x,b.x)+220, inputIndex = 0, inputCount = 1) {
+  const y1=a.y+a.height/2-5, spacing=Math.min(12,(b.height-24)/Math.max(1,inputCount-1)), y2=inputCount===1 ? b.y+b.height/2+5 : b.y+b.height/2+(inputIndex-(inputCount-1)/2)*spacing;
+  if(a.level===b.level) {
+    // Travel outside the whole column, then through the clear gap above the target.
+    const outer=columnRight+28+lane*14, gap=b.y-10-(inputCount-1-inputIndex)*8, input=b.x-18-(inputCount-1-inputIndex)*8;
+    return roundedRoute([[a.x+220,y1],[outer,y1],[outer,gap],[input,gap],[input,y2],[b.x,y2]]);
+  }
+  const forward=b.x>a.x,x1=a.x+(forward?220:0),x2=b.x+(forward?0:220),bend=forward?40:-40;
+  return `M ${x1} ${y1} C ${x1+bend} ${y1} ${x2-bend} ${y2} ${x2} ${y2}`;
+}
+type RouteNode = {id:string;x:number;y:number;height:number;level:number};
+export function lineageRouteSlots(nodes: RouteNode[], edges: {source:string;target:string}[]) {
+  const byId=new Map(nodes.map(n=>[n.id,n]));
+  const result=new Map<string,{lane:number;inputIndex:number;inputCount:number}>();
+  const key=(e:{source:string;target:string})=>JSON.stringify([e.source,e.target]);
+  const targets=new Map<string,typeof edges>();
+  for(const edge of edges) {
+    if(!byId.has(edge.source)||!byId.has(edge.target))continue;
+    targets.set(edge.target,[...(targets.get(edge.target)??[]),edge]);
+  }
+  for(const incoming of targets.values()) {
+    incoming.sort((a,b)=>byId.get(a.source)!.y-byId.get(b.source)!.y || a.source.localeCompare(b.source));
+    incoming.forEach((edge,index)=>result.set(key(edge),{lane:0,inputIndex:index,inputCount:incoming.length}));
+  }
+  const counts=new Map<number,number>();
+  // Lower sources use inner lanes, allowing earlier sources to wrap around them.
+  const peers=edges.filter(e=>byId.has(e.source)&&byId.has(e.target)&&byId.get(e.source)!.level===byId.get(e.target)!.level)
+    .sort((a,b)=>byId.get(b.source)!.y-byId.get(a.source)!.y || byId.get(a.target)!.y-byId.get(b.target)!.y || key(a).localeCompare(key(b)));
+  for(const edge of peers) {
+    const level=byId.get(edge.source)!.level, lane=counts.get(level)??0;
+    result.get(key(edge))!.lane=lane;counts.set(level,lane+1);
+  }
+  return result;
+}
+/** Focus keeps directed, outward progress on each side of the selected measure. */
+export function isFocusedLineageEdge(sourceLevel: number, targetLevel: number) {
+  return sourceLevel < targetLevel && !(sourceLevel < 0 && targetLevel > 0);
+}
+export function lineageBypassPath(a:{x:number;y:number;height:number},b:{x:number;y:number;height:number},sourceRight:number,targetLeft:number,top:number,inputIndex:number,inputCount:number) {
+ const spacing=Math.min(12,(b.height-24)/Math.max(1,inputCount-1));
+ const y=b.y+b.height/2+(inputIndex-(inputCount-1)/2)*spacing;
+ return roundedRoute([[a.x+220,a.y+a.height/2-5],[sourceRight+22,a.y+a.height/2-5],[sourceRight+22,top],[targetLeft-22,top],[targetLeft-22,y],[b.x,y]]);
+}
+/** Rank text relevance before contextual table preference; never mutate snapshot nodes. */
+export function searchLineageMeasures(nodes: LineageSnapshot['nodes'], query: string, preferredTableId?: string) {
+  const normalized = query.toLowerCase().trim().replace(/\s+/g, ' ');
+  const words = normalized.split(' ').filter(Boolean);
+  return nodes.flatMap(node => {
+    const name = node.name.toLowerCase().replace(/\s+/g, ' ').trim();
+    const searchable = name + ' ' + node.tableName.toLowerCase();
+    if (!words.every(word => searchable.includes(word))) return [];
+    const nameWords = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const rank = !normalized ? 0
+      : name === normalized ? 0
+      : name.startsWith(normalized) ? 1
+      : words.every(word => nameWords.some(part => part.startsWith(word))) ? 2
+      : words.every(word => name.includes(word)) ? 3 : 4;
+    return [{ node, rank }];
+  }).sort((a, b) => a.rank - b.rank
+    || Number(b.node.tableId === preferredTableId) - Number(a.node.tableId === preferredTableId)
+    || a.node.name.localeCompare(b.node.name)
+    || a.node.id.localeCompare(b.node.id))
+    .slice(0, 30).map(result => result.node);
+}
+
+/** Follow visible incoming paths, retaining the existing immediate-child highlight. */
+export function lineageHoverTrace(edges: { source: string; target: string }[], hovered: string) {
+  const nodes = new Set<string>();
+  const highlightedEdges = new Set<string>();
+  if (!hovered) return { nodes, edges: highlightedEdges };
+  const parents = new Map<string, typeof edges>();
+  for (const edge of edges) {
+    if (!parents.has(edge.target)) parents.set(edge.target, []);
+    parents.get(edge.target)!.push(edge);
+  }
+  const pending = [hovered];
+  nodes.add(hovered);
+  while (pending.length) {
+    for (const edge of parents.get(pending.pop()!) ?? []) {
+      highlightedEdges.add(JSON.stringify([edge.source, edge.target]));
+      if (!nodes.has(edge.source)) {
+        nodes.add(edge.source);
+        pending.push(edge.source);
+      }
+    }
+  }
+  for (const edge of edges) {
+    if (edge.source !== hovered) continue;
+    nodes.add(edge.target);
+    highlightedEdges.add(JSON.stringify([edge.source, edge.target]));
+  }
+  return { nodes, edges: highlightedEdges };
 }

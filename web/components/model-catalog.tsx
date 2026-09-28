@@ -1,5 +1,7 @@
 'use client';
 
+import { FitToScreenIcon } from './fit-to-screen-icon';
+
 import {
   Fragment,
   useCallback,
@@ -47,6 +49,7 @@ import {
   type PremiumGraphHandle,
 } from '@/components/premium-graph';
 
+import { useDiagramZoom } from '@/lib/use-diagram-zoom';
 import { rankSearch } from '@/lib/search';
 import { DaxCode } from '@/components/dax-code';
 import { MeasureLineage } from '@/components/measure-lineage';
@@ -133,24 +136,6 @@ function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 
-function FitToScreenIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      width="24"
-      height="22"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <rect x="3.5" y="5.5" width="17" height="13" rx="1.5" />
-      <path d="M9 9H7v2m8-2h2v2M9 15H7v-2m8 2h2v-2" />
-    </svg>
-  );
-}
 
 function VirtualRows<T>({
   items,
@@ -299,7 +284,10 @@ export function ModelCatalog() {
   const [panelTab, setPanelTab] = useState<'columns' | 'measures'>('columns');
   const [expandedMeasureId, setExpandedMeasureId] = useState('');
   const [focusedFieldName, setFocusedFieldName] = useState('');
+  const [pulseFieldName, setPulseFieldName] = useState('');
+
   const [fieldRevealVersion, setFieldRevealVersion] = useState(0);
+  useEffect(() => { if (!pulseFieldName) return; const timer = setTimeout(() => setPulseFieldName(''), 1400); return () => clearTimeout(timer); }, [pulseFieldName, fieldRevealVersion]);
   const [fieldFilter, setFieldFilter] = useState('');
   const [showPartitions, setShowPartitions] = useState(false);
   const [partitionSort, setPartitionSort] =
@@ -330,6 +318,7 @@ export function ModelCatalog() {
   );
   const motionReduced = motionOverride ?? systemMotionReduced;
   const activeModel = modelCache[activeModelId] ?? emptyModel;
+  useDiagramZoom(!lineageView && !expandedDaxDialog, factor => graphRef.current?.zoomBy(factor));
 
   const visibleTables = useMemo(
     () => activeModel.tables.filter((table) => showHidden || !table.hidden),
@@ -710,6 +699,7 @@ export function ModelCatalog() {
     measure: TableDetail['measures'][number],
     forceOpen = false,
   ) => {
+    if (!forceOpen) setPulseFieldName('');
     setExpandedMeasureId((current) =>
       forceOpen ? measure.id : current === measure.id ? '' : measure.id,
     );
@@ -824,8 +814,9 @@ export function ModelCatalog() {
   const setRevealedField = useCallback((node: HTMLElement | null) => {
     revealedFieldRef.current = node;
     if (!node || !fieldRevealVersion) return;
-    requestAnimationFrame(() => node.scrollIntoView({ block: 'center' }));
-  }, [fieldRevealVersion]);
+    setPulseFieldName(focusedFieldName);
+    requestAnimationFrame(() => { node.getAnimations().forEach(animation => { animation.cancel(); animation.play(); }); node.scrollIntoView({ block: 'center' }); });
+  }, [fieldRevealVersion, focusedFieldName]);
   const expandedMeasure = selectedDetail?.measures.find(
     (measure) => measure.id === expandedMeasureId,
   );
@@ -1328,7 +1319,7 @@ export function ModelCatalog() {
                               ? setRevealedField
                               : undefined
                           }
-                          className={`field-row ${column.name === focusedFieldName ? 'focused-field' : ''}`}
+                          className={`field-row ${column.name === pulseFieldName ? 'focused-field' : ''}`}
                         >
                           <Columns3 size={14} />
                           <span>{column.name}</span>
@@ -1361,8 +1352,11 @@ export function ModelCatalog() {
                               ? setRevealedField
                               : undefined
                           }
-                          className={`measure-row ${expandedMeasureId === measure.id ? 'active' : ''} ${measure.name === focusedFieldName ? 'focused-field' : ''}`}
-                          onClick={() => void openMeasure(measure)}
+                          className={`measure-row ${expandedMeasureId === measure.id ? 'active' : ''} ${measure.name === pulseFieldName ? 'focused-field' : ''}`}
+                          onClick={() => {
+                            if (selectedDetail) setLineageTarget({ id: lineageNodeId(selectedDetail.id, measure.id), name: measure.name, tableId: selectedDetail.id, hidden: !!(measure.hidden || selectedTable?.hidden) });
+                            void openMeasure(measure);
+                          }}
                         >
                           <Braces size={14} />
                           <span>{measure.name}</span>
@@ -1495,7 +1489,7 @@ export function ModelCatalog() {
           )}
         </aside>
       )}
-      {lineageTarget && <div className="lineage-host" hidden={!lineageView}><MeasureLineage key={activeModel.id} path={activeModel.lineagePath} initialId={lineageTarget.id} initialName={lineageTarget.name} tables={activeModel.tables} showHidden={showHidden} onShowHiddenChange={value => { setShowHidden(value); if (!value && lineageTarget?.hidden) setLineageTarget({id:"",name:""}); }} preferredTableId={selectedId} motionReduced={motionReduced} onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })} /></div>}
+      {lineageTarget && <div className="lineage-host" hidden={!lineageView}><MeasureLineage active={lineageView} key={activeModel.id} path={activeModel.lineagePath} initialId={lineageTarget.id} initialName={lineageTarget.name} tables={activeModel.tables} showHidden={showHidden} onShowHiddenChange={value => { setShowHidden(value); if (!value && lineageTarget?.hidden) setLineageTarget({id:"",name:""}); }} preferredTableId={selectedId} motionReduced={motionReduced} onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })} /></div>}
       {expandedDaxDialog && dialogTitle && (
         <div className="dax-dialog-backdrop" role="presentation">
           <dialog

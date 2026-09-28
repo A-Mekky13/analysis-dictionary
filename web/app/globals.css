@@ -1013,10 +1013,12 @@ button:active:not(:disabled),
 .field-row:hover {
   background: rgba(23, 23, 22, 0.035);
 }
-.focused-field {
-  background: rgba(85, 117, 143, 0.09) !important;
-  box-shadow: inset 2px 0 #55758f;
+.focused-field { animation: field-reveal-pulse 650ms ease-in-out 2; }
+@keyframes field-reveal-pulse {
+  0%,100% { background:transparent; box-shadow:inset 2px 0 transparent; }
+  45% { background:rgba(85,117,143,.13); box-shadow:inset 2px 0 #55758f; }
 }
+.motion-reduced .focused-field { animation:none; background:rgba(85,117,143,.09); box-shadow:inset 2px 0 #55758f; }
 .connected-list button:hover {
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(24, 24, 22, 0.06);
@@ -1140,7 +1142,8 @@ button:active:not(:disabled),
   font-size: 10px;
   cursor: pointer;
 }
-.dax-expanded-view {
+.dax-expanded-view,
+.floating-dax pre {
   overflow: auto;
   margin: 0;
   padding: 24px;

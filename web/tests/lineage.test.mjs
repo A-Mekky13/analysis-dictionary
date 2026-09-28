@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lineageNeighborhood, lineageNodeId, visibleLineage } from '../lib/measure-lineage.ts';
+import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge } from '../lib/measure-lineage.ts';
 import { loadLineage } from '../lib/model-loader.ts';
 
 const fixture = (edges) => ({ status: 'complete', unresolvedCount: 0,
@@ -47,4 +47,125 @@ test('hidden measures are removed before traversal without invented shortcuts', 
   assert.equal(lineageNeighborhood(filtered,'c',3,3).nodes.some(n=>n.id==='a'),false);
   assert.equal(filtered.nodes.some(n=>n.hidden),false);
   assert.equal(visibleLineage(data,true),data);
+});
+test('crowded leaf siblings group without hiding branches or changing connections',()=>{
+ const data=fixture([...Array.from({length:9},(_,i)=>['root','leaf'+i]),['root','branch'],['branch','next']]);
+ const view=lineageNeighborhood(data,'root',1,2);
+ const grouped=groupLineageLeaves(view);
+ const group=grouped.nodes.find(n=>n.members);
+ assert.equal(group.members.length,9);
+ assert.equal(group.height,256);
+ assert.ok(grouped.nodes.some(n=>n.id==='branch'));
+ assert.ok(grouped.edges.some(e=>e.source==='branch'&&e.target==='next'));
+ assert.equal(grouped.edges.filter(e=>e.source==='root'&&e.target===group.id).length,1);
+ const expanded=groupLineageLeaves(view,new Set([group.id.slice('leaf-group:'.length)]));
+ assert.equal(expanded.nodes.length,view.nodes.length);
+ assert.equal(expanded.edges.length,view.edges.length);
+ assert.equal(groupLineageLeaves(lineageNeighborhood(fixture(Array.from({length:6},(_,i)=>['root','leaf'+i])),'root',1,1)).nodes.some(n=>n.members),false);
+});
+test('upstream groups preserve direction and keep different parents separate',()=>{
+ const data=fixture([...Array.from({length:7},(_,i)=>['leaf'+i,'root']),['other','branch'],['branch','root']]);
+ const grouped=groupLineageLeaves(lineageNeighborhood(data,'root',2,1));
+ const group=grouped.nodes.find(n=>n.members);
+ assert.equal(group.members.length,7);
+ assert.ok(grouped.edges.some(e=>e.source===group.id&&e.target==='root'));
+ assert.ok(grouped.nodes.some(n=>n.id==='branch'));
+});
+test('peer ordering follows dependencies without changing generations or dropping cycles',()=>{
+ const nodes=[{id:'c',level:1},{id:'a',level:1},{id:'b',level:1},{id:'root',level:0}];
+ const edges=[{source:'a',target:'b'},{source:'b',target:'c'},{source:'root',target:'c'}];
+ assert.deepEqual(orderLineagePeers(nodes,edges).map(n=>n.id),['root','a','b','c']);
+ const cycle=orderLineagePeers(nodes,[...edges,{source:'c',target:'a'}]);
+ assert.equal(new Set(cycle.map(n=>n.id)).size,4);
+ assert.ok(cycle.filter(n=>n.id!=='root').every(n=>n.level===1));
+});
+test('same-generation arrows leave right edges and enter left edges via external lanes',()=>{
+ const a={x:60,y:0,height:72,level:1},b={x:96,y:180,height:72,level:1};
+ const first=lineageEdgePath(a,b,0,352),second=lineageEdgePath(a,b,1,352);
+ assert.match(first,/^M 280 31 /);
+ assert.match(first,/L 96 221$/);
+ assert.ok(first.includes('Q 380 170')); // external gutter and gap above target
+ assert.ok(first.includes('Q 78 221')); // final turn outside target's left edge
+ assert.notEqual(first,second);
+ assert.match(lineageEdgePath(b,a),/L 60 41$/); // upward/cyclic references also enter left
+ assert.match(lineageEdgePath(a,{...b,x:400,level:2}),/ C /);
+});
+test('peer indentation preserves generations and caps long dependency chains',()=>{
+ const nodes=Array.from({length:5},(_,i)=>({id:String(i),level:1}));
+ const edges=nodes.slice(1).map((n,i)=>({source:String(i),target:n.id}));
+ assert.deepEqual([...lineagePeerIndents(nodes,edges).values()],[0,36,72,72,72]);
+ assert.equal(lineagePeerIndents([{id:'a',level:0},{id:'b',level:1}],[{source:'a',target:'b'}]).get('b'),0);
+});
+test('all parents get distinct ordered input ports and peer routes nest rather than merge',()=>{
+ const nodes=[{id:'q',x:60,y:0,height:72,level:1},{id:'m',x:60,y:110,height:72,level:1},{id:'y',x:60,y:220,height:72,level:1},{id:'direct',x:-240,y:170,height:72,level:0},{id:'target',x:96,y:350,height:72,level:1}];
+ const edges=['q','m','y','direct'].map(source=>({source,target:'target'}));
+ const slots=lineageRouteSlots(nodes,edges);
+ const paths=edges.map(e=>{
+   const slot=slots.get(JSON.stringify([e.source,e.target]));
+   assert.equal(slot.inputCount,4);
+   return lineageEdgePath(nodes.find(n=>n.id===e.source),nodes[4],slot.lane,316,slot.inputIndex,slot.inputCount);
+ });
+ const targets=paths.map(p=>p.match(/(?:L | )96[ ,]([\d.]+)$/)[1]);
+ assert.equal(new Set(targets).size,4);
+ const slot=id=>slots.get(JSON.stringify([id,'target']));
+ assert.ok(slot('q').lane>slot('m').lane && slot('m').lane>slot('y').lane);
+ assert.ok(slot('q').inputIndex<slot('m').inputIndex && slot('m').inputIndex<slot('direct').inputIndex && slot('direct').inputIndex<slot('y').inputIndex);
+});
+test('focus removes peer and bypass edges while retaining paths on both sides',()=>{
+ const view=lineageNeighborhood(fixture([['p','root'],['root','a'],['root','b'],['a','b'],['p','b'],['b','c']]),'root',3,3);
+ const levels=new Map(view.nodes.map(n=>[n.id,n.level]));
+ const edges=view.edges.filter(e=>isFocusedLineageEdge(levels.get(e.source),levels.get(e.target)));
+ assert.equal(edges.some(e=>e.source==='a'&&e.target==='b'),false);
+ assert.equal(edges.some(e=>e.source==='p'&&e.target==='b'),false);
+ assert.ok(edges.some(e=>e.source==='b'&&e.target==='c'));
+ assert.ok(edges.some(e=>e.source==='p'&&e.target==='root'));
+ const reached=new Set(['root']);
+ for(let i=0;i<view.nodes.length;i++) for(const e of edges) {
+   if(reached.has(e.source))reached.add(e.target);
+   if(reached.has(e.target))reached.add(e.source);
+ }
+ assert.equal(reached.size,view.nodes.length);
+});
+test('cyclic cross-side bridges do not introduce orphaned downstream cards',()=>{
+ const view=lineageNeighborhood(fixture([['a','root'],['root','a'],['a','b']]),'root',3,3);
+ assert.deepEqual(new Set(view.nodes.map(n=>n.id)),new Set(['root','a']));
+});
+test('search ranks exact, prefix, word prefix, substring, then table matches', () => {
+  const nodes = [
+    {id:'substring', name:'Activities with Preventive Action', tableId:'preferred', tableName:'Operations'},
+    {id:'word', name:'Actual_Revenue', tableId:'other', tableName:'Billing'},
+    {id:'prefix', name:'Revenue Growth', tableId:'other', tableName:'Billing'},
+    {id:'table', name:'Amount', tableId:'preferred', tableName:'Revenue'},
+    {id:'exact', name:'Revenue', tableId:'other', tableName:'Billing'},
+  ];
+  assert.deepEqual(searchLineageMeasures(nodes, 'reven', 'preferred').map(n=>n.id), ['exact','prefix','word','substring','table']);
+  assert.deepEqual(searchLineageMeasures(nodes, ' REVENUE ', 'preferred').map(n=>n.id), ['exact','prefix','word','table']);
+  assert.deepEqual(searchLineageMeasures(nodes, 'growth reven').map(n=>n.id), ['prefix']);
+  assert.deepEqual(searchLineageMeasures(nodes, 'billing actual').map(n=>n.id), ['word']);
+  assert.deepEqual(searchLineageMeasures(nodes, 'missing'), []);
+  assert.equal(nodes[0].id, 'substring');
+});
+test('search uses table preference only within a rank and caps after ranking', () => {
+  const nodes = Array.from({length:35}, (_,i)=>({id:String(i),name:'Actual Revenue '+i,tableId:'t',tableName:'Billing'}));
+  nodes.push({id:'best',name:'Revenue',tableId:'other',tableName:'Billing'});
+  const results = searchLineageMeasures(nodes, 'revenue', 't');
+  assert.equal(results.length,30);
+  assert.equal(results[0].id,'best');
+  const tied=[{id:'a',name:'Revenue A',tableId:'other',tableName:'Billing'},{id:'z',name:'Revenue Z',tableId:'t',tableName:'Billing'}];
+  assert.equal(searchLineageMeasures(tied,'reven','t')[0].id,'z');
+  assert.equal(searchLineageMeasures(tied,'')[0].id,'a');
+});
+
+test('hover traces all ancestors and their edges, without traversing sibling branches', () => {
+  const edges = [['a','b'],['b','c'],['x','c'],['a','sibling'],['c','child'],['child','grandchild']].map(([source,target])=>({source,target}));
+  const trace = lineageHoverTrace(edges, 'c');
+  assert.deepEqual([...trace.nodes].sort(), ['a','b','c','child','x']);
+  assert.equal(trace.edges.size, 4);
+  assert.ok(trace.edges.has(JSON.stringify(['a','b'])));
+  assert.ok(!trace.edges.has(JSON.stringify(['a','sibling'])));
+  const cyclic = lineageHoverTrace([...edges,{source:'c',target:'a'}], 'c');
+  assert.ok(cyclic.edges.has(JSON.stringify(['c','a'])));
+  assert.equal(lineageHoverTrace(edges, '').nodes.size, 0);
+  const filtered = lineageHoverTrace(edges.filter(e=>e.source!=='b'), 'c');
+  assert.ok(!filtered.nodes.has('a'));
 });
