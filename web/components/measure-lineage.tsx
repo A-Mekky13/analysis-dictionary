@@ -7,9 +7,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
-  Check,
   Code,
-  Copy,
   Maximize2,
   Minus,
   Plus,
@@ -32,6 +30,7 @@ import type {
   ModelTable,
 } from '@/lib/model-types';
 import { DaxCode } from './dax-code';
+import { CopyFeedback, CodeLoading } from './ui-motion';
 import { FloatingDax } from './floating-dax';
 import './measure-lineage.css';
 import { useDiagramZoom } from '@/lib/use-diagram-zoom';
@@ -78,7 +77,29 @@ export function MeasureLineage({
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const pan = useRef<{ id: number; x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const pan = useRef<{ id: number; x: number; y: number; left: number; top: number; moved: boolean; time: number; vx: number; vy: number; lastX: number; lastY: number } | null>(null);
+  const momentum = useRef(0);
+  const stopMomentum = () => { cancelAnimationFrame(momentum.current); momentum.current = 0; };
+  useEffect(() => { stopMomentum(); return stopMomentum; }, [active, initialId, motionReduced]);
+  const coast = (vx: number, vy: number) => {
+    stopMomentum();
+    if (motionReduced) return;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const el = viewport.current;
+      if (!el) return;
+      const dt = Math.min(32, now - last);
+      last = now;
+      const x = el.scrollLeft, y = el.scrollTop;
+      el.scrollBy({ left: -vx * dt, top: -vy * dt, behavior: 'instant' });
+      if (el.scrollLeft === x) vx = 0;
+      if (el.scrollTop === y) vy = 0;
+      const decay = Math.exp(-dt / 110);
+      vx *= decay; vy *= decay;
+      if (Math.hypot(vx, vy) > 0.015) momentum.current = requestAnimationFrame(tick);
+    };
+    momentum.current = requestAnimationFrame(tick);
+  };
   const [panning, setPanning] = useState(false);
   const lastCanvasClick = useRef<{ x: number; y: number; time: number } | null>(null);
   const [data, setData] = useState<LineageSnapshot>();
@@ -99,6 +120,7 @@ export function MeasureLineage({
   const [daxError, setDaxError] = useState('');
   const [daxRetry, setDaxRetry] = useState(0);
   const [copied, setCopied] = useState(false);
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1400); return () => clearTimeout(timer); }, [copied]);
   const [size, setSize] = useState({ width: 1000, height: 600 });
   const [scale, setScale] = useState(1);
   const [history, setHistory] = useState<
@@ -366,6 +388,7 @@ export function MeasureLineage({
   const hoverTrace = lineageHoverTrace(focusedEdges, hover);
   const related = hoverTrace.nodes;
   const zoomTo = (value: number, center = false) => {
+    stopMomentum();
     const next = Math.max(0.15, Math.min(2.5, value));
     const el = viewport.current;
     if (!el) return;
@@ -455,6 +478,7 @@ export function MeasureLineage({
     <section
       className={'lineage-workspace ' + (motionReduced ? 'motion-reduced' : '')}
       aria-label="Measure lineage"
+      onPointerDownCapture={stopMomentum}
     >
       <div className="lineage-toolbar">
         {expandedGroups.size > 0 && <button aria-label="Restore compact groups" title="Restore compact groups" onClick={() => setExpandedGroups(new Set())}><Minus size={16}/></button>}
@@ -558,14 +582,16 @@ export function MeasureLineage({
           ref={viewport}
           className={'lineage-viewport' + (current ? ' can-pan' : '') + (panning ? ' is-panning' : '')}
           aria-label="Lineage diagram; drag empty space or scroll to explore"
+          onWheel={stopMomentum}
           onPointerDown={event => {
+            stopMomentum();
             if (event.pointerType === 'touch' || event.button !== 0 || !current ||
                 (event.target as HTMLElement).closest('button, input, a, .lineage-leaf-group')) return;
             const el = event.currentTarget;
             if (el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight) return;
             // Cancel any automatic centering before handing control to the user.
             el.scrollTo({ left: el.scrollLeft, top: el.scrollTop, behavior: 'instant' });
-            pan.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false };
+            pan.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false, time: performance.now(), vx: 0, vy: 0, lastX: event.clientX, lastY: event.clientY };
             el.setPointerCapture(event.pointerId);
             setPanning(true);
             event.preventDefault();
@@ -575,6 +601,14 @@ export function MeasureLineage({
             if (!start || start.id !== event.pointerId) return;
             if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) start.moved = true;
             if (!start.moved) return;
+            const now = performance.now();
+            const dt = Math.max(1, now - start.time);
+            const dx = event.clientX - start.lastX, dy = event.clientY - start.lastY;
+            if (dx || dy) {
+              start.vx = Math.max(-1.5, Math.min(1.5, dx / dt));
+              start.vy = Math.max(-1.5, Math.min(1.5, dy / dt));
+              start.time = now; start.lastX = event.clientX; start.lastY = event.clientY;
+            }
             event.currentTarget.scrollTo({
               left: start.left - (event.clientX - start.x),
               top: start.top - (event.clientY - start.y),
@@ -598,7 +632,10 @@ export function MeasureLineage({
               } else {
                 lastCanvasClick.current = { x: event.clientX, y: event.clientY, time: now };
               }
-            } else lastCanvasClick.current = null;
+            } else {
+              lastCanvasClick.current = null;
+              if (performance.now() - start.time < 80) coast(start.vx, start.vy);
+            }
           }}
           onPointerCancel={() => { pan.current = null; setPanning(false); }}
           onLostPointerCapture={() => { pan.current = null; setPanning(false); }}
@@ -805,8 +842,10 @@ export function MeasureLineage({
           </div>
         )}
       </div>
-      {drawer && current && (
+      {current && (
         <FloatingDax
+          open={drawer}
+          motionReduced={motionReduced}
           onClose={() => setDrawer(false)}
           header={
             <>
@@ -828,7 +867,7 @@ export function MeasureLineage({
                   }
                 }}
               >
-                {copied ? <Check size={15} /> : <Copy size={15} />}
+                <CopyFeedback copied={copied} size={15} />
               </button>
               <button aria-label="Close DAX" onClick={() => setDrawer(false)}>
                 <X size={18} />
@@ -843,7 +882,7 @@ export function MeasureLineage({
             </p>
           )}
           <pre>
-            {dax ? <DaxCode code={dax} /> : daxError ? '' : 'Loading DAX…'}
+            {dax ? <DaxCode code={dax} /> : daxError ? '' : <CodeLoading />}
           </pre>
         </FloatingDax>
       )}

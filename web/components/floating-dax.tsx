@@ -2,13 +2,28 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 export function FloatingDax({
   children,
+  open,
+  motionReduced,
   header,
   onClose,
 }: {
   children: ReactNode;
+  open: boolean;
+  motionReduced: boolean;
   header: ReactNode;
   onClose: () => void;
 }) {
+  const [present, setPresent] = useState(open);
+  const [previousOpen, setPreviousOpen] = useState(open);
+  if (open !== previousOpen) {
+    setPreviousOpen(open);
+    if (open) setPresent(true);
+  }
+  useEffect(() => {
+    if (open) return;
+    const timer = setTimeout(() => setPresent(false), motionReduced ? 0 : 160);
+    return () => clearTimeout(timer);
+  }, [open, motionReduced]);
   const panel = useRef<HTMLDialogElement>(null);
   const [position, setPosition] = useState<{ x: number; y: number }>();
   const drag = useRef<
@@ -45,13 +60,15 @@ export function FloatingDax({
     observer.observe(parent);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [present]);
+  if (!present && !open) return null;
   return (
     <dialog
       open
       aria-modal="false"
       ref={panel}
-      className="lineage-dax floating-dax"
+      className={"lineage-dax floating-dax " + (open ? "dax-enter" : "dax-leave")}
+      inert={!open}
       aria-label="Selected measure DAX"
       style={
         position

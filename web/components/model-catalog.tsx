@@ -17,7 +17,6 @@ import {
   Check,
   ChevronDown,
   CircleDot,
-  Copy,
   Columns3,
   Database,
   EyeOff,
@@ -50,6 +49,7 @@ import {
 } from '@/components/premium-graph';
 
 import { useDiagramZoom } from '@/lib/use-diagram-zoom';
+import { SlidingIndicator, Collapse, CopyFeedback, CodeLoading, UiTooltips } from './ui-motion';
 import { rankSearch } from '@/lib/search';
 import { DaxCode } from '@/components/dax-code';
 import { MeasureLineage } from '@/components/measure-lineage';
@@ -307,6 +307,8 @@ export function ModelCatalog() {
   const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [dataMode, setDataMode] = useState<'extracted' | 'sample'>('extracted');
   const [toast, setToast] = useState('');
+  const [copiedLabel, setCopiedLabel] = useState('');
+  useEffect(() => { if (!copiedLabel) return; const timer = setTimeout(() => setCopiedLabel(''), 1400); return () => clearTimeout(timer); }, [copiedLabel]);
   const [infoOpen, setInfoOpen] = useState(false);
   // The graph is motion-forward by default; users can still explicitly reduce
   // motion with the existing control.
@@ -781,9 +783,7 @@ export function ModelCatalog() {
   const connectedTables = activeModel.tables.filter((table) =>
     selectedNeighbors.has(table.id),
   );
-  const displayedConnectedTables = showAllConnected
-    ? connectedTables
-    : connectedTables.slice(0, 12);
+
   const prioritizeField = <T extends { name: string }>(items: T[]) =>
     focusedFieldName
       ? [...items].sort(
@@ -870,6 +870,7 @@ export function ModelCatalog() {
         textarea.remove();
       }
     }
+    if (copied) { setCopiedLabel(''); requestAnimationFrame(() => setCopiedLabel(label)); }
     setToast(copied ? `${label} copied` : `Could not copy ${label.toLowerCase()}`);
     return copied;
   };
@@ -929,7 +930,9 @@ export function ModelCatalog() {
       className={`catalog-shell ${lineageView ? 'lineage-active' : ''} ${selectedTable ? 'panel-open' : 'panel-closed'} ${motionReduced ? 'motion-reduced' : ''}`}
     >
 
+      <UiTooltips />
       <nav className="workspace-switch" aria-label="Workspace view">
+        <SlidingIndicator value={String(lineageView)} />
         <button aria-pressed={!lineageView} onClick={() => { if (!lineageView) return; setLineageView(false); if (lineageTarget?.tableId) selectTable(lineageTarget.tableId, 'measure', lineageTarget.name); }}>Tables</button>
         <button aria-pressed={lineageView} onClick={() => { setExpandedDaxDialog(false); setLineageTarget(current => current ?? { id: '', name: '' }); setLineageView(true); }}>Measure lineage</button>
       </nav>
@@ -1196,7 +1199,7 @@ export function ModelCatalog() {
           <h1 title={selectedTable.name}>{selectedTable.name}</h1>
           {!selectedDetail ? (
             <div className="empty-note">
-              <output>{detailError || 'Loading table details...'}</output>
+              {detailError ? <output>{detailError}</output> : <CodeLoading />}
               {detailError && (
                 <button
                   onClick={() => {
@@ -1209,7 +1212,7 @@ export function ModelCatalog() {
               )}
             </div>
           ) : (
-            <>
+            <div className="details-ready" key={selectedDetail.id}>
               <p className="source-line">
                 <Database size={14} />
                 <span>Source</span>
@@ -1235,7 +1238,7 @@ export function ModelCatalog() {
                       void copyText(selectedDetail.sourceObject!, 'Source name')
                     }
                   >
-                    <Copy size={14} />
+                    <CopyFeedback copied={copiedLabel === 'Source name'} />
                   </button>
                 )}
               </p>
@@ -1264,6 +1267,7 @@ export function ModelCatalog() {
                 </div>
               </div>
               <div className="field-tabs">
+                <SlidingIndicator value={panelTab} />
                 <button
                   aria-pressed={panelTab === 'columns'}
                   onClick={() => {
@@ -1371,7 +1375,7 @@ export function ModelCatalog() {
                   )
                 )}
               </div>
-              {expandedMeasureId && (
+              <Collapse open={!!expandedMeasureId}>
                 <div className="dax-block">
                   <div className="dax-toolbar">
                     <span>
@@ -1395,7 +1399,7 @@ export function ModelCatalog() {
                       onClick={() => void copyMeasureDax()}
                       aria-label="Copy measure definition"
                     >
-                      <Copy size={14} />
+                      <CopyFeedback copied={copiedLabel === 'Measure'} />
                     </button>
                     </div>
                   </div>
@@ -1403,18 +1407,18 @@ export function ModelCatalog() {
                     {expression ? (
                       <DaxCode code={expression} />
                     ) : (
-                      'Loading expression…'
+                      <CodeLoading />
                     )}
                   </pre>
                 </div>
-              )}
+              </Collapse>
               <section className="panel-section">
                 <h2>
                   <CircleDot size={14} />
                   Connected tables <span>{connectedTables.length}</span>
                 </h2>
                 <div className="connected-list">
-                  {displayedConnectedTables.map((table) => (
+                  {connectedTables.slice(0, 12).map((table) => (
                     <button
                       key={table.id}
                       onClick={() => selectTable(table.id)}
@@ -1423,6 +1427,11 @@ export function ModelCatalog() {
                     </button>
                   ))}
                 </div>
+                <Collapse open={showAllConnected}>
+                  <div className="connected-list connected-extra">
+                    {connectedTables.slice(12).map(table => <button key={table.id} onClick={() => selectTable(table.id)}>{table.name}</button>)}
+                  </div>
+                </Collapse>
                 {connectedTables.length > 12 && (
                   <button
                     className="connected-toggle"
@@ -1446,7 +1455,7 @@ export function ModelCatalog() {
                   </span>
                   <ChevronDown size={15} />
                 </button>
-                {showPartitions && (
+                <Collapse open={showPartitions}>
                   <div className="partition-list">
                     <div className="partition-row partition-heading">
                       {(
@@ -1483,9 +1492,9 @@ export function ModelCatalog() {
                       )}
                     />
                   </div>
-                )}
+                </Collapse>
               </section>
-            </>
+            </div>
           )}
         </aside>
       )}
@@ -1511,7 +1520,7 @@ export function ModelCatalog() {
               </div>
               <div>
                 <button onClick={() => void copyExpandedDax()} aria-label="Copy expression">
-                  <Copy size={14} /> Copy expression
+                  <CopyFeedback copied={copiedLabel === (expandedDaxType === 'calculated' ? 'DAX expression' : 'Measure')} /> Copy expression
                 </button>
                 <button
                   onClick={() => daxDialogRef.current?.close()}
@@ -1522,7 +1531,7 @@ export function ModelCatalog() {
               </div>
             </header>
             <pre className="dax-expanded-view">
-              {dialogExpression ? <DaxCode code={dialogExpression} /> : 'Loading expression…'}
+              {dialogExpression ? <DaxCode code={dialogExpression} /> : <CodeLoading />}
             </pre>
           </dialog>
         </div>
