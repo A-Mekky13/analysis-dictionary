@@ -123,9 +123,7 @@ export function MeasureLineage({
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1400); return () => clearTimeout(timer); }, [copied]);
   const [size, setSize] = useState({ width: 1000, height: 600 });
   const [scale, setScale] = useState(1);
-  const [history, setHistory] = useState<
-    { node: LineageNode; up: number; down: number }[]
-  >([]);
+  const [history, setHistory] = useState<LineageNode[]>([]);
   const [frame, setFrame] = useState<Frame>(empty);
   const frameRef = useRef(frame);
   const centeredRoot = useRef('');
@@ -370,7 +368,7 @@ export function MeasureLineage({
   }, [drawer, current, tables, daxRetry]);
   const focus = (node: LineageNode) => {
     if (current && node.id !== root)
-      setHistory((h) => [...h.slice(-49), { node: current, up, down }]);
+      setHistory((h) => [...h.slice(-49), current]);
     onSelect(node);
     setQuery('');
     setSearchOpen(false);
@@ -443,7 +441,7 @@ export function MeasureLineage({
       behavior: 'instant',
     }));
   };
-  const previous = history.findLastIndex((h) => showHidden || !h.node.hidden);
+  const previous = history.findLastIndex((h) => showHidden || !h.hidden);
   const depthControl = (
     side: 'Uses' | 'Used by',
     value: number,
@@ -489,9 +487,7 @@ export function MeasureLineage({
           onClick={() => {
             const entry = history[previous];
             setHistory((h) => h.slice(0, previous));
-            setUp(entry.up);
-            setDown(entry.down);
-            onSelect(entry.node);
+            onSelect(entry);
             setHover('');
           }}
         >
