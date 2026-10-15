@@ -8,13 +8,13 @@ internal static class SnapshotWriter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = false };
 
+    // Callers must hold SnapshotLock for the output directory; publication and pruning
+    // assume no other extractor process is writing there.
     public static async Task WriteAsync(string outputDirectory, IReadOnlyList<ModelSnapshot> snapshots)
     {
         if (snapshots.Count == 0) throw new InvalidOperationException("No models were extracted; the last snapshot is unchanged.");
         var fullOutput = Path.GetFullPath(outputDirectory);
         Directory.CreateDirectory(fullOutput);
-        // Serialize publication and pruning across extractor processes.
-        using var writerLock = new FileStream(Path.Combine(fullOutput, ".snapshot-writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var generation = Guid.NewGuid().ToString("N");
         var prefix = $"snapshots/{generation}/models";
         var temporaryManifest = Path.Combine(fullOutput, $".models-{generation}.tmp");

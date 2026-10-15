@@ -151,6 +151,17 @@ try
     Check(Directory.GetDirectories(retentionSnapshots).Length == retained, "Unknown manifest layouts must disable pruning");
     Console.WriteLine("PASS: snapshot retention protects active/recent/newest generations and unrelated directories");
 
+    var lockRoot = Path.Combine(output, "lock-check");
+    using (SnapshotLock.Acquire(lockRoot))
+    {
+        var rejected = false;
+        try { using var second = SnapshotLock.Acquire(lockRoot); }
+        catch (SnapshotLockedException exception) { rejected = exception.Message.Contains("already writing"); }
+        Check(rejected, "A second writer must be rejected immediately with a clear message");
+    }
+    using (SnapshotLock.Acquire(lockRoot)) { }
+    Console.WriteLine("PASS: writer lock rejects concurrent runs and is released on dispose");
+
     var storageRows = """
       <Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body xmlns="http://schemas.xmlsoap.org/soap/envelope/"><root xmlns="urn:schemas-microsoft-com:xml-analysis"><row><TABLE_ID>Fact Sales (1)</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>42</ROWS_COUNT></row><row><TABLE_ID>Fact Sales (2)</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>42</ROWS_COUNT></row><row><TABLE_ID>H$Fact Sales</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>999</ROWS_COUNT></row><row><TABLE_ID>Dim Date</TABLE_ID><DIMENSION_NAME>Date</DIMENSION_NAME><ROWS_COUNT>0</ROWS_COUNT></row><row><TABLE_ID>Fact Bad</TABLE_ID><DIMENSION_NAME>Bad</DIMENSION_NAME><ROWS_COUNT>-1</ROWS_COUNT></row><row><TABLE_ID>Fact Missing</TABLE_ID><DIMENSION_NAME>Missing</DIMENSION_NAME></row></root></Body></Envelope>
       """;

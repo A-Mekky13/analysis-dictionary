@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../extractor/SnapshotContracts.cs" Link="SnapshotContracts.cs" />
     <Compile Include="../../extractor/SnapshotWriter.cs" Link="SnapshotWriter.cs" />
+    <Compile Include="../../extractor/SnapshotLock.cs" Link="SnapshotLock.cs" />
     <Compile Include="../../extractor/LayoutEngine.cs" Link="LayoutEngine.cs" />
     <Compile Include="../../extractor/RowCountDiscoverer.cs" Link="RowCountDiscoverer.cs" />
     <Compile Include="../../extractor/DaxMeasureLineage.cs" Link="DaxMeasureLineage.cs" />
