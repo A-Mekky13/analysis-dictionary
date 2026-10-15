@@ -1403,3 +1403,8 @@ button:focus-visible {
 
 .details-ready { animation: content-arrive 160ms ease-out; }
 .motion-reduced .details-ready { animation: none; }
+
+.search-more { margin: 0; padding: 10px 16px; font-size: 11px; color: var(--muted, #77776e); }
+.catalog-recovery { max-width: 540px; margin: 15vh auto; padding: 24px; }
+.catalog-recovery h1 { font-size: 22px; }
+.catalog-recovery button { margin-top: 16px; padding: 10px 16px; border: 1px solid #aaa; border-radius: 8px; }

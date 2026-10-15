@@ -7,6 +7,8 @@ internal static class LineageDiscoverer
 {
     public sealed record RawDependency(string Table, string Object, string ObjectType, string ReferencedTable, string ReferencedObject, string ReferencedObjectType);
 
+    // Retained as an offline XMLA diagnostic parser with fixture tests. Production
+    // extraction uses DaxMeasureLineage; Resolve/NodeId below remain shared.
     public static IReadOnlyList<RawDependency> Parse(XDocument document, string modelName, out string? warning)
     {
         warning = null;

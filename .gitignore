@@ -34,6 +34,7 @@ Thumbs.db
 
 # Immutable generated snapshots and verification output
 web/public/data/snapshots/
+web/public/data/.snapshot-writer.lock
 tests/**/bin/
 tests/**/obj/
 web/*.tsbuildinfo

@@ -29,6 +29,7 @@ import type {
   LineageSnapshot,
   ModelTable,
 } from '@/lib/model-types';
+import { copyToClipboard } from '@/lib/clipboard';
 import { DaxCode } from './dax-code';
 import { CopyFeedback, CodeLoading } from './ui-motion';
 import { FloatingDax } from './floating-dax';
@@ -119,6 +120,13 @@ export function MeasureLineage({
   const [dax, setDax] = useState('');
   const [daxError, setDaxError] = useState('');
   const [daxRetry, setDaxRetry] = useState(0);
+  const [copyError, setCopyError] = useState('');
+  const copyController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    copyController.current = controller;
+    return () => controller.abort();
+  }, [root, drawer]);
   const [copied, setCopied] = useState(false);
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1400); return () => clearTimeout(timer); }, [copied]);
   const [size, setSize] = useState({ width: 1000, height: 600 });
@@ -346,6 +354,7 @@ export function MeasureLineage({
       if (controller.signal.aborted) return;
       setDax('');
       setDaxError('');
+      setCopyError('');
       setCopied(false);
       const table = tables.find((t) => t.id === current.tableId);
       if (!table) throw new Error();
@@ -851,16 +860,11 @@ export function MeasureLineage({
                 aria-label={copied ? 'Copied' : 'Copy measure definition'}
                 disabled={!dax}
                 onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(
-                      current.name + ' :=\n' + dax,
-                    );
-                    setCopied(true);
-                  } catch {
-                    setDaxError(
-                      'Copy failed. Select the formula to copy it manually.',
-                    );
-                  }
+                  const signal = copyController.current?.signal;
+                  const ok = await copyToClipboard(current.name + ' :=\n' + dax);
+                  if (signal?.aborted) return;
+                  setCopied(ok);
+                  setCopyError(ok ? '' : 'Copy failed. Select the formula to copy it manually.');
                 }}
               >
                 <CopyFeedback copied={copied} size={15} />
@@ -871,6 +875,7 @@ export function MeasureLineage({
             </>
           }
         >
+          {copyError && <output>{copyError}</output>}
           {daxError && (
             <p role="alert">
               {daxError}{' '}

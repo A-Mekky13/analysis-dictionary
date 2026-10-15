@@ -1,3 +1,4 @@
+import { createRequestCache } from './request-cache.ts';
 import type {
   ModelSnapshot,
   SearchEntry,
@@ -50,7 +51,13 @@ type RawDetail = {
   }>;
 };
 
-const getJson = async <T>(path: string, signal?: AbortSignal): Promise<T> => {
+const immutableFiles = createRequestCache();
+const getJson = <T>(path: string, signal?: AbortSignal): Promise<T> =>
+  path.startsWith('snapshots/')
+    ? immutableFiles(path, () => fetchJson<T>(path), signal)
+    : fetchJson<T>(path, signal);
+
+const fetchJson = async <T>(path: string, signal?: AbortSignal): Promise<T> => {
   const response = await fetch(`/data/${path.replace(/^\/+/, '')}`, {
     cache: path.startsWith('snapshots/') ? 'force-cache' : 'no-cache',
     signal,
