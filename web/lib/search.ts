@@ -2,6 +2,20 @@ import type { SearchEntry } from './model-types';
 
 export type SearchResult = SearchEntry & { score: number };
 
+// Keep ranking complete; bound only the rendered suggestions, independently per type.
+export function searchSuggestions(results: SearchResult[], limit = 50) {
+  const counts = { table: 0, measure: 0, column: 0 };
+  const visible = results.filter(result => ++counts[result.type] <= limit);
+  return {
+    results: visible,
+    groups: (['table', 'measure', 'column'] as const).map(type => ({
+      type,
+      entries: visible.map((result, index) => ({ result, index })).filter(item => item.result.type === type),
+      remaining: Math.max(0, counts[type] - limit),
+    })),
+  };
+}
+
 const normalize = (value: string) =>
   value.trim().toLowerCase().replace(/\s+/g, ' ');
 

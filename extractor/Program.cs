@@ -3,6 +3,7 @@ using AnalysisDictionary.Extractor;
 try
 {
     var options = CliOptions.Parse(args);
+    using var writerLock = SnapshotLock.Acquire(options.OutputDirectory);
     using var reader = new AnalysisServicesSnapshotReader(options.Server);
     var snapshots = reader.Read(options.ModelAllowlist);
     await SnapshotWriter.WriteAsync(options.OutputDirectory, snapshots);
@@ -15,6 +16,11 @@ catch (CliUsageException exception)
     if (!string.IsNullOrWhiteSpace(exception.Message)) Console.Error.WriteLine(exception.Message);
     Console.Error.WriteLine(CliOptions.HelpText);
     return 2;
+}
+catch (SnapshotLockedException exception)
+{
+    Console.Error.WriteLine(exception.Message);
+    return 3;
 }
 catch (Exception exception)
 {

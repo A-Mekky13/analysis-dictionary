@@ -50,7 +50,9 @@ import {
 
 import { useDiagramZoom } from '@/lib/use-diagram-zoom';
 import { SlidingIndicator, Collapse, CopyFeedback, CodeLoading, UiTooltips } from './ui-motion';
-import { rankSearch } from '@/lib/search';
+import { rankSearch, searchSuggestions } from '@/lib/search';
+import { copyToClipboard } from '@/lib/clipboard';
+import { formatDate } from '@/lib/date-format';
 import { DaxCode } from '@/components/dax-code';
 import { MeasureLineage } from '@/components/measure-lineage';
 import { lineageNodeId } from '@/lib/measure-lineage';
@@ -67,7 +69,7 @@ import {
 const emptyModel: ModelSnapshot = {
   id: '',
   name: 'Loading model',
-  capturedAt: new Date(0).toISOString(),
+  capturedAt: '',
   tables: [],
   links: [],
 };
@@ -81,25 +83,7 @@ const formatNumber = (value: number | null) =>
       }).format(value);
 const formatExactNumber = (value: number | null) =>
   value === null ? null : new Intl.NumberFormat('en-US').format(value);
-const formatDate = (value: string | null) =>
-  value === null
-    ? 'Unavailable'
-    : new Intl.DateTimeFormat('en-GB', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date(value));
-const formatSnapshotDate = (value: string) =>
-  new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'Africa/Cairo',
-  }).format(new Date(value));
+const formatSnapshotDate = (value: string) => formatDate(value, 'Africa/Cairo');
 
 function Highlight({ text, query }: { text: string; query: string }) {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -252,10 +236,11 @@ export function ModelCatalog() {
   const pendingRevealRef = useRef<
     { tableId: string; type: 'column' | 'measure'; name: string } | undefined
   >(undefined);
-  const revealedFieldRef = useRef<HTMLElement | null>(null);
-  const expandedDaxTriggerRef = useRef<HTMLButtonElement | null>(null);
   const daxDialogRef = useRef<HTMLDialogElement | null>(null);
   const loadStartedRef = useRef(0);
+  const daxEpoch = useRef(0);
+  const measureRequest = useRef(0);
+  useEffect(() => () => { daxEpoch.current++; }, []);
   const modelRequestRef = useRef<AbortController | null>(null);
   const [loadError, setLoadError] = useState('');
   const [detailError, setDetailError] = useState('');
@@ -439,7 +424,16 @@ export function ModelCatalog() {
         }
         setLoadingPhase('Loading sample fallback');
         setLoadingProgress(58);
-        const sample = await import('@/lib/sample-model');
+        let sample;
+        try {
+          sample = await import('@/lib/sample-model');
+        } catch {
+          if (!controller.signal.aborted) {
+            setLoadError('The sample model could not load. Reload to retry.');
+            setLoading(false);
+          }
+          return;
+        }
         if (controller.signal.aborted) return;
         const graph = structuredClone(sample.sampleSnapshot);
         graph.tables.forEach((table, index) => {
@@ -558,7 +552,7 @@ export function ModelCatalog() {
       ]),
     [activeModel],
   );
-  const searchResults = useMemo(
+  const rankedResults = useMemo(
     () =>
       rankSearch(
         activeModel.searchPath ? searchEntries : sampleSearch,
@@ -567,6 +561,9 @@ export function ModelCatalog() {
       ),
     [query, searchEntries, showHidden, sampleSearch, activeModel.searchPath],
   );
+
+  const suggestions = useMemo(() => searchSuggestions(rankedResults), [rankedResults]);
+  const searchResults = suggestions.results;
 
   const selectTable = (
     tableId: string,
@@ -637,6 +634,8 @@ export function ModelCatalog() {
         modelCache[id] ?? (await loadGraph(option, controller.signal));
       if (controller.signal.aborted) return;
       setModelCache((current) => ({ ...current, [id]: graph }));
+      daxEpoch.current++;
+      measureRequest.current++;
       setActiveModelId(id);
       selectedIdRef.current = '';
       setSelectedId('');
@@ -705,20 +704,25 @@ export function ModelCatalog() {
     setExpandedMeasureId((current) =>
       forceOpen ? measure.id : current === measure.id ? '' : measure.id,
     );
-    if (!measure.daxPath || daxCache[measure.daxPath]) return;
+    const epoch = daxEpoch.current;
+    const request = ++measureRequest.current;
+    const tableId = selectedIdRef.current;
+    if (!measure.daxPath) return;
     try {
       const expressions = await loadDax(measure.daxPath);
+      if (epoch !== daxEpoch.current) return;
       setDaxCache((current) => ({
         ...current,
         [measure.daxPath!]: expressions,
       }));
     } catch {
+      if (epoch !== daxEpoch.current || request !== measureRequest.current || tableId !== selectedIdRef.current) return;
       setToast('DAX could not load. Click the measure to retry.');
       setExpandedMeasureId((current) =>
         current === measure.id ? '' : current,
       );
     }
-  }, [daxCache]);
+  }, []);
   const revealPendingField = useCallback((detail: TableDetail) => {
     const pending = pendingRevealRef.current;
     if (
@@ -749,15 +753,18 @@ export function ModelCatalog() {
   useEffect(() => {
     if (!selectedTable?.detailPath || details[selectedTable.id]) return;
     const controller = new AbortController();
+    const epoch = daxEpoch.current;
     loadTableDetail(selectedTable.detailPath, controller.signal)
       .then((detail) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && epoch === daxEpoch.current) {
           setDetails((current) => ({ ...current, [detail.id]: detail }));
-          requestAnimationFrame(() => revealPendingField(detail));
+          requestAnimationFrame(() => {
+            if (epoch === daxEpoch.current) revealPendingField(detail);
+          });
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted && epoch === daxEpoch.current)
           setDetailError('Table details could not load.');
       });
     return () => controller.abort();
@@ -812,7 +819,6 @@ export function ModelCatalog() {
     : [];
   const fieldListResetKey = `${selectedId}:${panelTab}:${fieldFilter}:${showHidden}`;
   const setRevealedField = useCallback((node: HTMLElement | null) => {
-    revealedFieldRef.current = node;
     if (!node || !fieldRevealVersion) return;
     setPulseFieldName(focusedFieldName);
     requestAnimationFrame(() => { node.getAnimations().forEach(animation => { animation.cancel(); animation.play(); }); node.scrollIntoView({ block: 'center' }); });
@@ -845,31 +851,7 @@ export function ModelCatalog() {
       )
     : [];
   const copyText = async (value: string, label: string) => {
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-        copied = true;
-      }
-    } catch {
-      // Plain HTTP contexts commonly reject Clipboard API access; try the
-      // selection-based fallback before surfacing a failure.
-    }
-    if (!copied) {
-      const textarea = document.createElement('textarea');
-      textarea.value = value;
-      textarea.setAttribute('readonly', '');
-      textarea.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-      document.body.appendChild(textarea);
-      textarea.select();
-      try {
-        copied = (
-          document as unknown as { execCommand: (command: string) => boolean }
-        ).execCommand('copy');
-      } finally {
-        textarea.remove();
-      }
-    }
+    const copied = await copyToClipboard(value);
     if (copied) { setCopiedLabel(''); requestAnimationFrame(() => setCopiedLabel(label)); }
     setToast(copied ? `${label} copied` : `Could not copy ${label.toLowerCase()}`);
     return copied;
@@ -891,13 +873,17 @@ export function ModelCatalog() {
     setExpandedDaxType('calculated');
     setExpandedDaxDialog(true);
     if (calculatedExpressionCache[calculatedExpressionPath]) return;
+    const epoch = daxEpoch.current;
+    const tableId = selectedIdRef.current;
     try {
       const loaded = await loadCalculatedExpression(calculatedExpressionPath);
+      if (epoch !== daxEpoch.current || tableId !== selectedIdRef.current) return;
       setCalculatedExpressionCache((current) => ({
         ...current,
         [calculatedExpressionPath]: loaded,
       }));
     } catch {
+      if (epoch !== daxEpoch.current || tableId !== selectedIdRef.current) return;
       setToast('Calculated expression could not load. Try again.');
       setExpandedDaxDialog(false);
     }
@@ -1061,17 +1047,13 @@ export function ModelCatalog() {
           )}
           {searchFocused && query && searchResults.length > 0 && (
             <div className="search-results">
-              {(['table', 'measure', 'column'] as const).map((type) => {
-                const group = searchResults.filter(
-                  (result) => result.type === type,
-                );
+              {suggestions.groups.map(({ type, entries: group, remaining }) => {
                 return group.length ? (
                   <div className="search-group" key={type}>
                     <span className={`search-group-label ${type}`}>
                       {type}s
                     </span>
-                    {group.map((result) => {
-                      const index = searchResults.indexOf(result);
+                    {group.map(({ result, index }) => {
                       return (
                         <button
                           data-active={index === activeSearchIndex}
@@ -1101,6 +1083,7 @@ export function ModelCatalog() {
                         </button>
                       );
                     })}
+                    {remaining > 0 && <p className="search-more">{remaining.toLocaleString()} more matches - refine your search</p>}
                   </div>
                 ) : null;
               })}
@@ -1387,8 +1370,7 @@ export function ModelCatalog() {
                       }}><GitBranch size={14} /></button>
                       <button
                         aria-label="Open expanded DAX reading view"
-                        onClick={(event) => {
-                          expandedDaxTriggerRef.current = event.currentTarget;
+                        onClick={() => {
                           setExpandedDaxType('measure');
                           setExpandedDaxDialog(true);
                         }}

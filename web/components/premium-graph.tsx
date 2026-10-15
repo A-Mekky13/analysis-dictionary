@@ -1578,6 +1578,9 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         particleGeometry.dispose();
         particleMaterial.dispose();
         renderer.dispose();
+        // This renderer owns its canvas and will never be reused after teardown.
+        // Release the context explicitly instead of waiting for browser GC.
+        renderer.forceContextLoss();
         renderer.domElement.remove();
         runtimeRef.current = null;
       };

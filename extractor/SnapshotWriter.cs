@@ -8,10 +8,13 @@ internal static class SnapshotWriter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = false };
 
+    // Callers must hold SnapshotLock for the output directory; publication and pruning
+    // assume no other extractor process is writing there.
     public static async Task WriteAsync(string outputDirectory, IReadOnlyList<ModelSnapshot> snapshots)
     {
         if (snapshots.Count == 0) throw new InvalidOperationException("No models were extracted; the last snapshot is unchanged.");
         var fullOutput = Path.GetFullPath(outputDirectory);
+        Directory.CreateDirectory(fullOutput);
         var generation = Guid.NewGuid().ToString("N");
         var prefix = $"snapshots/{generation}/models";
         var temporaryManifest = Path.Combine(fullOutput, $".models-{generation}.tmp");
@@ -86,12 +89,61 @@ internal static class SnapshotWriter
             File.Copy(Path.Combine(stage, "models.json"), temporaryManifest);
             // Same-directory rename is the publication point; never overwrite live model files.
             File.Move(temporaryManifest, Path.Combine(fullOutput, "models.json"), true);
+            try { PruneGenerations(fullOutput, DateTime.UtcNow); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+            {
+                // A successful publication must not be reported as failed because cleanup failed.
+                Console.Error.WriteLine("Warning: snapshot published, but old snapshot cleanup could not complete.");
+            }
         }
         finally
         {
             if (Directory.Exists(stage)) Directory.Delete(stage, true);
             if (File.Exists(temporaryManifest)) File.Delete(temporaryManifest);
         }
+    }
+
+    // Called only while holding the writer lock, after successful publication.
+    // Preserve at least three generations AND a seven-day window for open readers.
+    internal static void PruneGenerations(string outputDirectory, DateTime nowUtc)
+    {
+        var root = Path.GetFullPath(Path.Combine(outputDirectory, "snapshots"));
+        if (!Directory.Exists(root) || IsLink(root)) return;
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(outputDirectory, "models.json")));
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var model in manifest.RootElement.GetProperty("models").EnumerateArray())
+        {
+            foreach (var property in new[] { "graphPath", "searchPath" })
+            {
+                if (!model.TryGetProperty(property, out var value)) return;
+                var parts = value.GetString()?.Split('/');
+                // Unknown layouts: leave everything alone rather than guessing.
+                if (parts is null || parts.Length < 3 || parts[0] != "snapshots" || !Guid.TryParseExact(parts[1], "N", out _)) return;
+                referenced.Add(parts[1]);
+            }
+        }
+        var generations = new DirectoryInfo(root).EnumerateDirectories()
+            .Where(directory => Guid.TryParseExact(directory.Name, "N", out _) && !IsLink(directory.FullName))
+            .OrderByDescending(directory => directory.LastWriteTimeUtc).ToArray();
+        foreach (var directory in generations.Skip(3))
+        {
+            if (referenced.Contains(directory.Name) || directory.LastWriteTimeUtc >= nowUtc.AddDays(-7)) continue;
+            // Only immediate GUID children of the known snapshot root; never traverse links.
+            if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(directory.FullName)), root, StringComparison.OrdinalIgnoreCase)) continue;
+            if (ContainsLink(directory.FullName)) continue;
+            Directory.Delete(directory.FullName, true);
+        }
+    }
+
+    private static bool IsLink(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    private static bool ContainsLink(string path)
+    {
+        foreach (var child in Directory.EnumerateFileSystemEntries(path))
+        {
+            if (IsLink(child)) return true;
+            if (Directory.Exists(child) && ContainsLink(child)) return true;
+        }
+        return false;
     }
 
     private static void CopyTree(string source, string target)

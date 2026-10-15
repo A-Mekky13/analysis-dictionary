@@ -121,6 +121,47 @@ try
     Console.WriteLine("PASS: lineage scope, direction, compound IDs, faults, incomplete references and lazy publication");
     Console.WriteLine("PASS: publication, retained generations, staging failure, empty extraction, filename collisions and split DAX");
 
+    var retentionRoot = Path.Combine(output, "retention-check");
+    var retentionSnapshots = Path.Combine(retentionRoot, "snapshots");
+    Directory.CreateDirectory(retentionSnapshots);
+    var now = DateTime.UtcNow;
+    var generations = Enumerable.Range(0, 7).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+    for (var i = 0; i < generations.Length; i++)
+    {
+        var path = Path.Combine(retentionSnapshots, generations[i]);
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path, "fixture.json"), "{}");
+        Directory.SetLastWriteTimeUtc(path, now.AddDays(-20 + i));
+    }
+    // Oldest is still referenced; newest three are retained even outside the grace window.
+    File.WriteAllText(Path.Combine(retentionRoot, "models.json"), JsonSerializer.Serialize(new {
+        models = new[] { new { graphPath = $"snapshots/{generations[0]}/models/graph.json", searchPath = $"snapshots/{generations[0]}/models/search.json" } }
+    }));
+    Directory.SetLastWriteTimeUtc(Path.Combine(retentionSnapshots, generations[1]), now.AddDays(-1));
+    Directory.CreateDirectory(Path.Combine(retentionSnapshots, "unrelated-folder"));
+    SnapshotWriter.PruneGenerations(retentionRoot, now);
+    Check(Directory.Exists(Path.Combine(retentionSnapshots, generations[0])), "Manifest-referenced generations must survive retention regardless of age");
+    Check(Directory.Exists(Path.Combine(retentionSnapshots, generations[1])), "Recent generations must survive for open readers");
+    Check(!Directory.Exists(Path.Combine(retentionSnapshots, generations[2])), "Old unreferenced generations outside the newest three must be pruned");
+    Check(generations.Skip(5).All(id => Directory.Exists(Path.Combine(retentionSnapshots, id))), "Newest generations must survive even when old");
+    Check(Directory.Exists(Path.Combine(retentionSnapshots, "unrelated-folder")), "Retention must ignore directories it does not own");
+    File.WriteAllText(Path.Combine(retentionRoot, "models.json"), "{\"models\":[{\"graphPath\":\"legacy/graph.json\",\"searchPath\":\"legacy/search.json\"}]}");
+    var retained = Directory.GetDirectories(retentionSnapshots).Length;
+    SnapshotWriter.PruneGenerations(retentionRoot, now.AddDays(30));
+    Check(Directory.GetDirectories(retentionSnapshots).Length == retained, "Unknown manifest layouts must disable pruning");
+    Console.WriteLine("PASS: snapshot retention protects active/recent/newest generations and unrelated directories");
+
+    var lockRoot = Path.Combine(output, "lock-check");
+    using (SnapshotLock.Acquire(lockRoot))
+    {
+        var rejected = false;
+        try { using var second = SnapshotLock.Acquire(lockRoot); }
+        catch (SnapshotLockedException exception) { rejected = exception.Message.Contains("already writing"); }
+        Check(rejected, "A second writer must be rejected immediately with a clear message");
+    }
+    using (SnapshotLock.Acquire(lockRoot)) { }
+    Console.WriteLine("PASS: writer lock rejects concurrent runs and is released on dispose");
+
     var storageRows = """
       <Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body xmlns="http://schemas.xmlsoap.org/soap/envelope/"><root xmlns="urn:schemas-microsoft-com:xml-analysis"><row><TABLE_ID>Fact Sales (1)</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>42</ROWS_COUNT></row><row><TABLE_ID>Fact Sales (2)</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>42</ROWS_COUNT></row><row><TABLE_ID>H$Fact Sales</TABLE_ID><DIMENSION_NAME>Sales</DIMENSION_NAME><ROWS_COUNT>999</ROWS_COUNT></row><row><TABLE_ID>Dim Date</TABLE_ID><DIMENSION_NAME>Date</DIMENSION_NAME><ROWS_COUNT>0</ROWS_COUNT></row><row><TABLE_ID>Fact Bad</TABLE_ID><DIMENSION_NAME>Bad</DIMENSION_NAME><ROWS_COUNT>-1</ROWS_COUNT></row><row><TABLE_ID>Fact Missing</TABLE_ID><DIMENSION_NAME>Missing</DIMENSION_NAME></row></root></Body></Envelope>
       """;
