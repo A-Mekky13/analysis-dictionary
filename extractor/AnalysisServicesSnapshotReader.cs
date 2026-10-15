@@ -57,7 +57,10 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
                 tableIds[relationship.ToColumn.Table]))
             .ToArray();
 
-        return new ModelSnapshot(1, StableId(database.ID, database.Name), database.Name, capturedAt, tables, relationships);
+        var lineage = DaxMeasureLineage.Build(tables);
+        if (lineage.Status != "complete")
+            Console.Error.WriteLine($"Warning: {database.Name}: measure lineage {lineage.Status}; {lineage.UnresolvedCount} unresolved references. {lineage.Warning}");
+        return new ModelSnapshot(1, StableId(database.ID, database.Name), database.Name, capturedAt, tables, relationships, lineage);
     }
 
     private IReadOnlyDictionary<string, IReadOnlyDictionary<string, long>> ReadPartitionCounts(
@@ -106,13 +109,14 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         }
     }
 
-    private XDocument SendDiscover(string modelName, string requestType)
+    private XDocument SendDiscover(string modelName, string requestType, string? objectType = null)
     {
         XNamespace xmla = "urn:schemas-microsoft-com:xml-analysis";
         var request = new XElement(xmla + "Discover",
             new XElement(xmla + "RequestType", requestType),
             new XElement(xmla + "Restrictions", new XElement(xmla + "RestrictionList",
-                new XElement(xmla + "DATABASE_NAME", modelName))),
+                new XElement(xmla + "DATABASE_NAME", modelName),
+                objectType is null ? null : new XElement(xmla + "OBJECT_TYPE", objectType))),
             new XElement(xmla + "Properties", new XElement(xmla + "PropertyList",
                 new XElement(xmla + "Catalog", modelName), new XElement(xmla + "Format", "Tabular"),
                 new XElement(xmla + "Content", "Data"))));

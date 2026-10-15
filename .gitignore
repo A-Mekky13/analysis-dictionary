@@ -14,6 +14,7 @@ web/next-env.d.ts
 # Generated Analysis Services metadata
 web/public/data/models.json
 web/public/data/models/
+web/public/data.zip
 
 # Extractor build output
 extractor/bin/
@@ -36,3 +37,6 @@ web/public/data/snapshots/
 tests/**/bin/
 tests/**/obj/
 web/*.tsbuildinfo
+
+#untracked docs
+docs/code-review-2026-10-15.md

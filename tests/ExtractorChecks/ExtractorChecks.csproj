@@ -10,6 +10,8 @@
     <Compile Include="../../extractor/SnapshotWriter.cs" Link="SnapshotWriter.cs" />
     <Compile Include="../../extractor/LayoutEngine.cs" Link="LayoutEngine.cs" />
     <Compile Include="../../extractor/RowCountDiscoverer.cs" Link="RowCountDiscoverer.cs" />
+    <Compile Include="../../extractor/DaxMeasureLineage.cs" Link="DaxMeasureLineage.cs" />
+    <Compile Include="../../extractor/LineageDiscoverer.cs" Link="LineageDiscoverer.cs" />
     <Compile Include="../../extractor/PartitionRowCountDiscoverer.cs" Link="PartitionRowCountDiscoverer.cs" />
   </ItemGroup>
 </Project>

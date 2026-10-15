@@ -1,5 +1,7 @@
 'use client';
 
+import { FitToScreenIcon } from './fit-to-screen-icon';
+
 import {
   Fragment,
   useCallback,
@@ -15,11 +17,11 @@ import {
   Check,
   ChevronDown,
   CircleDot,
-  Copy,
   Columns3,
   Database,
   EyeOff,
   Focus,
+  GitBranch,
   Info,
   Layers3,
   Maximize2,
@@ -46,7 +48,12 @@ import {
   type PremiumGraphHandle,
 } from '@/components/premium-graph';
 
+import { useDiagramZoom } from '@/lib/use-diagram-zoom';
+import { SlidingIndicator, Collapse, CopyFeedback, CodeLoading, UiTooltips } from './ui-motion';
 import { rankSearch } from '@/lib/search';
+import { DaxCode } from '@/components/dax-code';
+import { MeasureLineage } from '@/components/measure-lineage';
+import { lineageNodeId } from '@/lib/measure-lineage';
 import {
   clampVirtualScroll,
   isCurrentFieldReveal,
@@ -129,51 +136,6 @@ function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 
-function FitToScreenIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      width="24"
-      height="22"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <rect x="3.5" y="5.5" width="17" height="13" rx="1.5" />
-      <path d="M9 9H7v2m8-2h2v2M9 15H7v-2m8 2h2v-2" />
-    </svg>
-  );
-}
-
-function DaxCode({ code }: { code: string }) {
-  const tokens = code.split(
-    /(\b(?:VAR|RETURN|CALCULATE|CALCULATETABLE|SUMX|SUM|IF|DIVIDE|FILTER|ALL|SELECTEDVALUE|HASONEFILTER|SWITCH|TRUE|FALSE)\b|'[^']+'|\[[^\]]+\])/gi,
-  );
-  return (
-    <code>
-      {tokens.map((token, index) => {
-        const keyword =
-          /^(VAR|RETURN|CALCULATE|CALCULATETABLE|SUMX|SUM|IF|DIVIDE|FILTER|ALL|SELECTEDVALUE|HASONEFILTER|SWITCH|TRUE|FALSE)$/i.test(
-            token,
-          );
-        const reference = /^'[^']+'$|^\[[^\]]+\]$/.test(token);
-        return (
-          <span
-            key={index}
-            className={
-              keyword ? 'dax-keyword' : reference ? 'dax-reference' : undefined
-            }
-          >
-            {token}
-          </span>
-        );
-      })}
-    </code>
-  );
-}
 
 function VirtualRows<T>({
   items,
@@ -322,7 +284,10 @@ export function ModelCatalog() {
   const [panelTab, setPanelTab] = useState<'columns' | 'measures'>('columns');
   const [expandedMeasureId, setExpandedMeasureId] = useState('');
   const [focusedFieldName, setFocusedFieldName] = useState('');
+  const [pulseFieldName, setPulseFieldName] = useState('');
+
   const [fieldRevealVersion, setFieldRevealVersion] = useState(0);
+  useEffect(() => { if (!pulseFieldName) return; const timer = setTimeout(() => setPulseFieldName(''), 1400); return () => clearTimeout(timer); }, [pulseFieldName, fieldRevealVersion]);
   const [fieldFilter, setFieldFilter] = useState('');
   const [showPartitions, setShowPartitions] = useState(false);
   const [partitionSort, setPartitionSort] =
@@ -331,6 +296,8 @@ export function ModelCatalog() {
     useState<SortDirection>('desc');
   const [showAllConnected, setShowAllConnected] = useState(false);
   const [expandedDaxDialog, setExpandedDaxDialog] = useState(false);
+  const [lineageView, setLineageView] = useState(false);
+  const [lineageTarget, setLineageTarget] = useState<{ id: string; name: string; tableId?: string; hidden?: boolean } | null>(null);
   const [expandedDaxType, setExpandedDaxType] = useState<
     'measure' | 'calculated'
   >('measure');
@@ -340,6 +307,8 @@ export function ModelCatalog() {
   const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [dataMode, setDataMode] = useState<'extracted' | 'sample'>('extracted');
   const [toast, setToast] = useState('');
+  const [copiedLabel, setCopiedLabel] = useState('');
+  useEffect(() => { if (!copiedLabel) return; const timer = setTimeout(() => setCopiedLabel(''), 1400); return () => clearTimeout(timer); }, [copiedLabel]);
   const [infoOpen, setInfoOpen] = useState(false);
   // The graph is motion-forward by default; users can still explicitly reduce
   // motion with the existing control.
@@ -351,6 +320,7 @@ export function ModelCatalog() {
   );
   const motionReduced = motionOverride ?? systemMotionReduced;
   const activeModel = modelCache[activeModelId] ?? emptyModel;
+  useDiagramZoom(!lineageView && !expandedDaxDialog, factor => graphRef.current?.zoomBy(factor));
 
   const visibleTables = useMemo(
     () => activeModel.tables.filter((table) => showHidden || !table.hidden),
@@ -399,18 +369,18 @@ export function ModelCatalog() {
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        if (expandedDaxDialog) return;
+        if (expandedDaxDialog || lineageView) return;
         searchInputRef.current?.focus();
       }
       if (event.key === 'Escape') {
-        if (expandedDaxDialog) return;
+        if (expandedDaxDialog || lineageView) return;
         setQuery('');
         searchInputRef.current?.blur();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [expandedDaxDialog]);
+  }, [expandedDaxDialog, lineageView]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 2200);
@@ -656,6 +626,7 @@ export function ModelCatalog() {
     history.replaceState({}, '', url);
   };
   const selectModel = async (id: string) => {
+    setLineageTarget(null); setLineageView(false);
     const option = modelOptions.find((item) => item.id === id);
     if (!option) return;
     modelRequestRef.current?.abort();
@@ -730,6 +701,7 @@ export function ModelCatalog() {
     measure: TableDetail['measures'][number],
     forceOpen = false,
   ) => {
+    if (!forceOpen) setPulseFieldName('');
     setExpandedMeasureId((current) =>
       forceOpen ? measure.id : current === measure.id ? '' : measure.id,
     );
@@ -811,9 +783,7 @@ export function ModelCatalog() {
   const connectedTables = activeModel.tables.filter((table) =>
     selectedNeighbors.has(table.id),
   );
-  const displayedConnectedTables = showAllConnected
-    ? connectedTables
-    : connectedTables.slice(0, 12);
+
   const prioritizeField = <T extends { name: string }>(items: T[]) =>
     focusedFieldName
       ? [...items].sort(
@@ -844,8 +814,9 @@ export function ModelCatalog() {
   const setRevealedField = useCallback((node: HTMLElement | null) => {
     revealedFieldRef.current = node;
     if (!node || !fieldRevealVersion) return;
-    requestAnimationFrame(() => node.scrollIntoView({ block: 'center' }));
-  }, [fieldRevealVersion]);
+    setPulseFieldName(focusedFieldName);
+    requestAnimationFrame(() => { node.getAnimations().forEach(animation => { animation.cancel(); animation.play(); }); node.scrollIntoView({ block: 'center' }); });
+  }, [fieldRevealVersion, focusedFieldName]);
   const expandedMeasure = selectedDetail?.measures.find(
     (measure) => measure.id === expandedMeasureId,
   );
@@ -899,6 +870,7 @@ export function ModelCatalog() {
         textarea.remove();
       }
     }
+    if (copied) { setCopiedLabel(''); requestAnimationFrame(() => setCopiedLabel(label)); }
     setToast(copied ? `${label} copied` : `Could not copy ${label.toLowerCase()}`);
     return copied;
   };
@@ -955,14 +927,21 @@ export function ModelCatalog() {
 
   return (
     <main
-      className={`catalog-shell ${selectedTable ? 'panel-open' : 'panel-closed'} ${motionReduced ? 'motion-reduced' : ''}`}
+      className={`catalog-shell ${lineageView ? 'lineage-active' : ''} ${selectedTable ? 'panel-open' : 'panel-closed'} ${motionReduced ? 'motion-reduced' : ''}`}
     >
+
+      <UiTooltips />
+      <nav className="workspace-switch" aria-label="Workspace view">
+        <SlidingIndicator value={String(lineageView)} />
+        <button aria-pressed={!lineageView} onClick={() => { if (!lineageView) return; setLineageView(false); if (lineageTarget?.tableId) selectTable(lineageTarget.tableId, 'measure', lineageTarget.name); }}>Tables</button>
+        <button aria-pressed={lineageView} onClick={() => { setExpandedDaxDialog(false); setLineageTarget(current => current ?? { id: '', name: '' }); setLineageView(true); }}>Measure lineage</button>
+      </nav>
       <div className="grain" aria-hidden="true" />
       <div
         className="graph-canvas"
         aria-label="Interactive table relationship graph"
       >
-        {activeModelId && (
+        {activeModelId && !lineageView && (
           <PremiumGraph
             key={activeModelId}
             ref={graphRef}
@@ -987,6 +966,7 @@ export function ModelCatalog() {
             DICTIONARY
           </span>
         </div>
+
         <div className="topbar-meta">
           <span className={`data-mode ${dataMode}`}>
             {dataMode === 'extracted' ? 'Extracted snapshot' : 'Sample data'}
@@ -995,7 +975,7 @@ export function ModelCatalog() {
           <span>{activeModel.links.length} relationships</span>
         </div>
       </header>
-      <section className="control-stack" aria-label="Model and table controls">
+      <section inert={lineageView} className="control-stack" aria-label="Model and table controls">
         <div
           className={`model-picker ${modelMenuOpen ? 'open' : ''}`}
           ref={modelPickerRef}
@@ -1202,7 +1182,7 @@ export function ModelCatalog() {
         </div>
       )}
       {selectedTable && (
-        <aside key={selectedId} className="detail-panel">
+        <aside inert={lineageView} key={selectedId} className="detail-panel">
           <div className="panel-heading">
             <div>
               <span className={`kind-chip ${selectedTable.kind}`}>
@@ -1219,7 +1199,7 @@ export function ModelCatalog() {
           <h1 title={selectedTable.name}>{selectedTable.name}</h1>
           {!selectedDetail ? (
             <div className="empty-note">
-              <output>{detailError || 'Loading table details...'}</output>
+              {detailError ? <output>{detailError}</output> : <CodeLoading />}
               {detailError && (
                 <button
                   onClick={() => {
@@ -1232,7 +1212,7 @@ export function ModelCatalog() {
               )}
             </div>
           ) : (
-            <>
+            <div className="details-ready" key={selectedDetail.id}>
               <p className="source-line">
                 <Database size={14} />
                 <span>Source</span>
@@ -1258,7 +1238,7 @@ export function ModelCatalog() {
                       void copyText(selectedDetail.sourceObject!, 'Source name')
                     }
                   >
-                    <Copy size={14} />
+                    <CopyFeedback copied={copiedLabel === 'Source name'} />
                   </button>
                 )}
               </p>
@@ -1287,6 +1267,7 @@ export function ModelCatalog() {
                 </div>
               </div>
               <div className="field-tabs">
+                <SlidingIndicator value={panelTab} />
                 <button
                   aria-pressed={panelTab === 'columns'}
                   onClick={() => {
@@ -1342,7 +1323,7 @@ export function ModelCatalog() {
                               ? setRevealedField
                               : undefined
                           }
-                          className={`field-row ${column.name === focusedFieldName ? 'focused-field' : ''}`}
+                          className={`field-row ${column.name === pulseFieldName ? 'focused-field' : ''}`}
                         >
                           <Columns3 size={14} />
                           <span>{column.name}</span>
@@ -1375,8 +1356,11 @@ export function ModelCatalog() {
                               ? setRevealedField
                               : undefined
                           }
-                          className={`measure-row ${expandedMeasureId === measure.id ? 'active' : ''} ${measure.name === focusedFieldName ? 'focused-field' : ''}`}
-                          onClick={() => void openMeasure(measure)}
+                          className={`measure-row ${expandedMeasureId === measure.id ? 'active' : ''} ${measure.name === pulseFieldName ? 'focused-field' : ''}`}
+                          onClick={() => {
+                            if (selectedDetail) setLineageTarget({ id: lineageNodeId(selectedDetail.id, measure.id), name: measure.name, tableId: selectedDetail.id, hidden: !!(measure.hidden || selectedTable?.hidden) });
+                            void openMeasure(measure);
+                          }}
                         >
                           <Braces size={14} />
                           <span>{measure.name}</span>
@@ -1391,13 +1375,16 @@ export function ModelCatalog() {
                   )
                 )}
               </div>
-              {expandedMeasureId && (
+              <Collapse open={!!expandedMeasureId}>
                 <div className="dax-block">
                   <div className="dax-toolbar">
                     <span>
                       {expandedMeasure?.name}
                     </span>
                     <div>
+                      <button aria-label="Open measure lineage" title="Explore measure lineage" onClick={() => {
+                        if (expandedMeasure && selectedDetail) { setLineageTarget({ id: lineageNodeId(selectedDetail.id, expandedMeasure.id), name: expandedMeasure.name, tableId: selectedDetail.id, hidden: !!(expandedMeasure.hidden || selectedTable?.hidden) }); setLineageView(true); }
+                      }}><GitBranch size={14} /></button>
                       <button
                         aria-label="Open expanded DAX reading view"
                         onClick={(event) => {
@@ -1412,7 +1399,7 @@ export function ModelCatalog() {
                       onClick={() => void copyMeasureDax()}
                       aria-label="Copy measure definition"
                     >
-                      <Copy size={14} />
+                      <CopyFeedback copied={copiedLabel === 'Measure'} />
                     </button>
                     </div>
                   </div>
@@ -1420,18 +1407,18 @@ export function ModelCatalog() {
                     {expression ? (
                       <DaxCode code={expression} />
                     ) : (
-                      'Loading expression…'
+                      <CodeLoading />
                     )}
                   </pre>
                 </div>
-              )}
+              </Collapse>
               <section className="panel-section">
                 <h2>
                   <CircleDot size={14} />
                   Connected tables <span>{connectedTables.length}</span>
                 </h2>
                 <div className="connected-list">
-                  {displayedConnectedTables.map((table) => (
+                  {connectedTables.slice(0, 12).map((table) => (
                     <button
                       key={table.id}
                       onClick={() => selectTable(table.id)}
@@ -1440,6 +1427,11 @@ export function ModelCatalog() {
                     </button>
                   ))}
                 </div>
+                <Collapse open={showAllConnected}>
+                  <div className="connected-list connected-extra">
+                    {connectedTables.slice(12).map(table => <button key={table.id} onClick={() => selectTable(table.id)}>{table.name}</button>)}
+                  </div>
+                </Collapse>
                 {connectedTables.length > 12 && (
                   <button
                     className="connected-toggle"
@@ -1463,7 +1455,7 @@ export function ModelCatalog() {
                   </span>
                   <ChevronDown size={15} />
                 </button>
-                {showPartitions && (
+                <Collapse open={showPartitions}>
                   <div className="partition-list">
                     <div className="partition-row partition-heading">
                       {(
@@ -1500,12 +1492,13 @@ export function ModelCatalog() {
                       )}
                     />
                   </div>
-                )}
+                </Collapse>
               </section>
-            </>
+            </div>
           )}
         </aside>
       )}
+      {lineageTarget && <div className="lineage-host" hidden={!lineageView}><MeasureLineage active={lineageView} key={activeModel.id} path={activeModel.lineagePath} initialId={lineageTarget.id} initialName={lineageTarget.name} tables={activeModel.tables} showHidden={showHidden} onShowHiddenChange={value => { setShowHidden(value); if (!value && lineageTarget?.hidden) setLineageTarget({id:"",name:""}); }} preferredTableId={selectedId} motionReduced={motionReduced} onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })} /></div>}
       {expandedDaxDialog && dialogTitle && (
         <div className="dax-dialog-backdrop" role="presentation">
           <dialog
@@ -1527,7 +1520,7 @@ export function ModelCatalog() {
               </div>
               <div>
                 <button onClick={() => void copyExpandedDax()} aria-label="Copy expression">
-                  <Copy size={14} /> Copy expression
+                  <CopyFeedback copied={copiedLabel === (expandedDaxType === 'calculated' ? 'DAX expression' : 'Measure')} /> Copy expression
                 </button>
                 <button
                   onClick={() => daxDialogRef.current?.close()}
@@ -1538,7 +1531,7 @@ export function ModelCatalog() {
               </div>
             </header>
             <pre className="dax-expanded-view">
-              {dialogExpression ? <DaxCode code={dialogExpression} /> : 'Loading expression…'}
+              {dialogExpression ? <DaxCode code={dialogExpression} /> : <CodeLoading />}
             </pre>
           </dialog>
         </div>

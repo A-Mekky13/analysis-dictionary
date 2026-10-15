@@ -27,6 +27,9 @@ internal static class SnapshotWriter
                 var stageModel = Path.Combine(stage, "models", modelFolder);
                 Directory.CreateDirectory(Path.Combine(stageModel, "tables"));
                 Directory.CreateDirectory(Path.Combine(stageModel, "dax"));
+                var lineagePath = snapshot.Lineage is null
+                    ? null
+                    : $"{prefix}/{modelFolder}/lineage.json";
                 var positions = LayoutEngine.Compute(snapshot);
 
                 var graphTables = new List<GraphTableSnapshot>();
@@ -63,7 +66,9 @@ internal static class SnapshotWriter
                         await WriteJsonAsync(Path.Combine(stageModel, "dax", daxFile), new DaxFile(2, table.Id, expressions));
                 }
 
-                await WriteJsonAsync(Path.Combine(stageModel, "graph.json"), new ModelGraphFile(2, snapshot.Id, snapshot.Name, snapshot.CapturedAt, graphTables, snapshot.Relationships));
+                await WriteJsonAsync(Path.Combine(stageModel, "graph.json"), new ModelGraphFile(2, snapshot.Id, snapshot.Name, snapshot.CapturedAt, graphTables, snapshot.Relationships, lineagePath));
+                if (snapshot.Lineage is not null)
+                    await WriteJsonAsync(Path.Combine(stageModel, "lineage.json"), new MeasureLineageFile(2, snapshot.Id, snapshot.Lineage.Status, snapshot.Lineage.Nodes, snapshot.Lineage.Edges, snapshot.Lineage.UnresolvedCount, snapshot.Lineage.Warning));
                 await WriteJsonAsync(Path.Combine(stageModel, "search.json"), new SearchFile(2,
                     snapshot.Tables.Select(table => new SearchTableSnapshot(table.Id, table.Name)).ToArray(),
                     searchEntries.Select(entry => new CompactSearchEntrySnapshot(entry.Type, entry.Name,

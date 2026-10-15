@@ -26,6 +26,7 @@ import type { ModelLink, ModelTable } from '@/lib/model-types';
 
 export type PremiumGraphHandle = {
   fitView: () => void;
+  zoomBy: (factor: number) => void;
   focusNode: (id: string) => void;
 };
 
@@ -302,7 +303,19 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       runtime.invalidate();
     }, [destinationViewport]);
 
-    useImperativeHandle(ref, () => ({ fitView, focusNode }));
+    const zoomBy = useCallback((factor: number) => {
+      const runtime = runtimeRef.current;
+      if (!runtime) return;
+      const { camera, controls } = runtime;
+      const offset = camera.position.clone().sub(controls.target);
+      const distance = Math.max(Math.max(1, controls.minDistance),
+        Math.min(controls.maxDistance, offset.length() / factor));
+      runtime.cameraTween = undefined;
+      camera.position.copy(controls.target).add(offset.setLength(distance));
+      controls.update();
+      runtime.invalidate();
+    }, []);
+    useImperativeHandle(ref, () => ({ fitView, focusNode, zoomBy }));
 
     useEffect(() => {
       const host = hostRef.current;

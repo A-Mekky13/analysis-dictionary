@@ -21,3 +21,6 @@ Offline checks (no Analysis Services connection required), from the repository r
 ```powershell
 dotnet run --project tests/ExtractorChecks
 ```
+# Measure lineage
+
+A fresh extraction now captures direct measure dependencies by scanning the extracted DAX expressions locally. Open a measure in the site and choose **Lineage** to explore up to three generations of Uses/Used by relationships; click another measure to recenter. This is measure-to-measure lineage, not report usage or column lineage. The server model is never processed or modified. No dependency-discovery server request is needed. Ambiguous names, malformed tokens and unsupported references produce partial lineage; uncertain edges are omitted. This is a token-based reference scanner, not a full DAX evaluator. Dynamic format strings, calculation groups and indirect paths through calculated columns/tables are outside this view. Tabular Editor attribution is in THIRD-PARTY-NOTICES.md. Existing snapshots need a new extraction to populate this feature.

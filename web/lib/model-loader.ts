@@ -31,6 +31,7 @@ type RawGraph = {
     detailPath: string;
   }>;
   relationships: Array<{ sourceTableId: string; targetTableId: string }>;
+  lineagePath?: string | null;
 };
 type RawDetail = {
   schemaVersion: number;
@@ -89,12 +90,25 @@ export const loadGraph = async (
     name: raw.name,
     capturedAt: raw.capturedAt,
     searchPath: option.searchPath,
+    lineagePath: raw.lineagePath ?? undefined,
     tables: raw.tables,
     links: raw.relationships.map((link) => ({
       source: link.sourceTableId,
       target: link.targetTableId,
     })),
   };
+};
+
+export const loadLineage = async (path: string, signal?: AbortSignal): Promise<import('@/lib/model-types').LineageSnapshot> => {
+  const raw = await getJson<{ status: 'complete' | 'partial' | 'unavailable'; nodes: import('@/lib/model-types').LineageNode[]; edges: import('@/lib/model-types').LineageEdge[]; unresolvedCount?: number; warning?: string | null }>(path, signal);
+  if (!['complete', 'partial', 'unavailable'].includes(raw.status) || !Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) throw new Error('Invalid lineage snapshot');
+  const ids = new Set<string>();
+  for (const node of raw.nodes) {
+    if (!node || typeof node.id !== 'string' || !node.id || ids.has(node.id) || typeof node.name !== 'string' || typeof node.tableId !== 'string' || typeof node.tableName !== 'string') throw new Error('Invalid lineage node');
+    ids.add(node.id);
+  }
+  if (raw.edges.some(edge => !edge || !ids.has(edge.source) || !ids.has(edge.target))) throw new Error('Invalid lineage edge');
+  return { status: raw.status, nodes: raw.nodes, edges: raw.edges, unresolvedCount: raw.unresolvedCount ?? 0, warning: raw.warning };
 };
 
 type SearchFile = {
