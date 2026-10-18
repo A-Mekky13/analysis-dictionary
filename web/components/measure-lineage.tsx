@@ -283,8 +283,20 @@ export function MeasureLineage({
       // Tooltips are anchored to where a card was; the selection is about to move it.
       window.dispatchEvent(new Event('ui-tooltips:hide'));
     }
+    // Same measure, new layout (depth, hidden objects, groups): keep the selected card fixed on
+    // screen. The board's top-left never moves within its scroll space, so scrolling by the
+    // card's own movement is enough.
+    const anchorFrom = shouldCenter ? undefined : from.nodes.find(n => n.id === root);
+    const anchorLeft = el?.scrollLeft ?? 0, anchorTop = el?.scrollTop ?? 0;
     const moveCamera = (ease: number) => {
-      if (!shouldCenter) return;
+      if (!shouldCenter) {
+        if (!anchorFrom || !node) return;
+        pendingCamera.current = {
+          left: anchorLeft + (node.x - anchorFrom.x) * ease * fromScale,
+          top: anchorTop + (node.y - anchorFrom.y) * ease * fromScale,
+        };
+        return;
+      }
       const zoom = fromScale + (toScale - fromScale) * ease;
       setScale(zoom);
       pendingCamera.current = {
