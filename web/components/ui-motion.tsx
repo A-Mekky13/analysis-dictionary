@@ -67,6 +67,8 @@ export function UiTooltips() {
     const show = (event: Event) => {
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>('.catalog-shell button') : null;
       if (!target || target === trigger) return;
+      // A mouse click also focuses the button; only keyboard focus should show a tooltip.
+      if (event.type === 'focusin' && !target.matches(':focus-visible')) return;
       hide();
       const text = target.getAttribute('title') || (!target.textContent?.trim() ? target.getAttribute('aria-label') : null);
       if (!text) return;
@@ -95,6 +97,8 @@ export function UiTooltips() {
     document.addEventListener('keydown', escape);
     window.addEventListener('scroll', hide, true);
     window.addEventListener('resize', hide);
+    // Views that move their buttons (e.g. a diagram re-centring) can dismiss a stale tooltip.
+    window.addEventListener('ui-tooltips:hide', hide);
     return () => {
       hide();
       document.removeEventListener('pointerover', show);
@@ -105,6 +109,7 @@ export function UiTooltips() {
       document.removeEventListener('keydown', escape);
       window.removeEventListener('scroll', hide, true);
       window.removeEventListener('resize', hide);
+      window.removeEventListener('ui-tooltips:hide', hide);
     };
   }, []);
   return tip ? <div id="ui-tooltip" role="tooltip" className="ui-tooltip" style={{ left: tip.x, top: tip.y, transform: `translate(-50%, ${tip.above ? '-100%' : '0'})` }}>{tip.text}</div> : null;

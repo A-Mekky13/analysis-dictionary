@@ -284,6 +284,8 @@ export function MeasureLineage({
         (el.clientWidth - 64) / (2 * Math.max(toX - left, right - toX) + 48),
         (el.clientHeight - 80) / (2 * Math.max(toY - top, bottom - toY) + 24)));
       el.scrollTo({ left: el.scrollLeft, top: el.scrollTop, behavior: 'instant' });
+      // Tooltips are anchored to where a card was; the selection is about to move it.
+      window.dispatchEvent(new Event('ui-tooltips:hide'));
     }
     const moveCamera = (ease: number) => {
       if (!shouldCenter) return;
