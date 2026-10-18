@@ -412,10 +412,6 @@ export function MeasureLineage({
     [visibleData, query, preferredTableId],
   );
   const degrees = useMemo(() => (visibleData ? lineageDegrees(visibleData) : new Map()), [visibleData]);
-  const suggestions = useMemo(
-    () => (visibleData ? mostUsedMeasures(visibleData, degrees) : []),
-    [visibleData, degrees],
-  );
   // Per-viewer convenience only: storage can be unavailable, so every access is guarded.
   const recentKey = 'analysis-dictionary:lineage-recent:' + modelId;
   const [recentIds, setRecentIds] = useState<string[]>(() => {
@@ -434,10 +430,19 @@ export function MeasureLineage({
   useEffect(() => {
     try { localStorage.setItem(recentKey, JSON.stringify(recentIds)); } catch { /* storage unavailable */ }
   }, [recentKey, recentIds]);
+  // The starting page is always three rows of three: one row of recent measures (when there
+  // are any) and most-used measures for the rest, so it fits without scrolling.
   const recent = useMemo(() => {
     const byId = new Map((visibleData?.nodes ?? []).map((node) => [node.id, node]));
-    return recentIds.flatMap((id) => byId.get(id) ?? []);
+    return recentIds.flatMap((id) => byId.get(id) ?? []).slice(0, 3);
   }, [recentIds, visibleData]);
+  const suggestions = useMemo(() => {
+    if (!visibleData) return [];
+    const shown = new Set(recent.map((node) => node.id));
+    return mostUsedMeasures(visibleData, degrees, Infinity)
+      .filter((node) => !shown.has(node.id))
+      .slice(0, recent.length ? 6 : 9);
+  }, [visibleData, degrees, recent]);
   const describe = (id: string) => {
     const degree = degrees.get(id);
     if (!degree || (!degree.uses && !degree.usedBy)) return 'No lineage';
