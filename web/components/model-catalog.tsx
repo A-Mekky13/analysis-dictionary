@@ -54,6 +54,8 @@ import { rankSearch, searchSuggestions } from '@/lib/search';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatDate } from '@/lib/date-format';
 import { DaxCode } from '@/components/dax-code';
+import { Highlight } from '@/components/highlight';
+import { ModelPicker } from '@/components/model-picker';
 import { MeasureLineage } from '@/components/measure-lineage';
 import { lineageNodeId } from '@/lib/measure-lineage';
 import {
@@ -84,41 +86,6 @@ const formatNumber = (value: number | null) =>
 const formatExactNumber = (value: number | null) =>
   value === null ? null : new Intl.NumberFormat('en-US').format(value);
 const formatSnapshotDate = (value: string) => formatDate(value, 'Africa/Cairo');
-
-function Highlight({ text, query }: { text: string; query: string }) {
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!tokens.length) return <>{text}</>;
-
-  const ranges: Array<[number, number]> = [];
-  for (const token of tokens) {
-    let start = text.toLowerCase().indexOf(token);
-    while (start >= 0) {
-      ranges.push([start, start + token.length]);
-      start = text.toLowerCase().indexOf(token, start + token.length);
-    }
-  }
-  if (!ranges.length) return <>{text}</>;
-  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-  const merged = ranges.reduce<Array<[number, number]>>((result, range) => {
-    const previous = result[result.length - 1];
-    if (previous && range[0] <= previous[1])
-      previous[1] = Math.max(previous[1], range[1]);
-    else result.push([...range]);
-    return result;
-  }, []);
-  return (
-    <>
-      {merged.map(([start, end], index) => (
-        <Fragment key={`${start}-${end}`}>
-          {index === 0 && text.slice(0, start)}
-          {index > 0 && text.slice(merged[index - 1][1], start)}
-          <mark>{text.slice(start, end)}</mark>
-          {index === merged.length - 1 && text.slice(end)}
-        </Fragment>
-      ))}
-    </>
-  );
-}
 
 
 function VirtualRows<T>({
@@ -230,8 +197,6 @@ const serverMotionPreference = () => false;
 export function ModelCatalog() {
   const graphRef = useRef<PremiumGraphHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const modelPickerRef = useRef<HTMLDivElement | null>(null);
-  const modelPickerButtonRef = useRef<HTMLButtonElement | null>(null);
   const selectedIdRef = useRef('');
   const pendingRevealRef = useRef<
     { tableId: string; type: 'column' | 'measure'; name: string } | undefined
@@ -255,8 +220,6 @@ export function ModelCatalog() {
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [activeModelOptionIndex, setActiveModelOptionIndex] = useState(0);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [searchEntries, setSearchEntries] = useState<SearchEntry[]>([]);
   const [details, setDetails] = useState<Record<string, TableDetail>>({});
@@ -489,16 +452,6 @@ export function ModelCatalog() {
   }, [activeModel]);
 
   useEffect(() => {
-    if (!modelMenuOpen) return;
-    const closeWhenOutside = (event: PointerEvent) => {
-      if (!modelPickerRef.current?.contains(event.target as Node))
-        setModelMenuOpen(false);
-    };
-    document.addEventListener('pointerdown', closeWhenOutside);
-    return () => document.removeEventListener('pointerdown', closeWhenOutside);
-  }, [modelMenuOpen]);
-
-  useEffect(() => {
     if (!expandedDaxDialog) return;
     const dialog = daxDialogRef.current;
     if (!dialog) return;
@@ -658,42 +611,6 @@ export function ModelCatalog() {
     } catch {
       if (!controller.signal.aborted)
         setToast('Model could not load. Select it again to retry.');
-    }
-  };
-  const openModelMenu = () => {
-    setActiveModelOptionIndex(
-      Math.max(0, modelOptions.findIndex((option) => option.id === activeModelId)),
-    );
-    setModelMenuOpen(true);
-  };
-  const modelPickerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (!modelOptions.length) return;
-    if (event.key === 'Escape') {
-      setModelMenuOpen(false);
-      return;
-    }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (!modelMenuOpen) {
-        openModelMenu();
-        return;
-      }
-      const direction = event.key === 'ArrowDown' ? 1 : -1;
-      setActiveModelOptionIndex((current) =>
-        Math.max(0, Math.min(modelOptions.length - 1, current + direction)),
-      );
-      return;
-    }
-    if (event.key === 'Home' || event.key === 'End') {
-      event.preventDefault();
-      setActiveModelOptionIndex(event.key === 'Home' ? 0 : modelOptions.length - 1);
-      return;
-    }
-    if ((event.key === 'Enter' || event.key === ' ') && modelMenuOpen) {
-      event.preventDefault();
-      const option = modelOptions[activeModelOptionIndex];
-      if (option) void selectModel(option.id);
-      setModelMenuOpen(false);
     }
   };
   const openMeasure = useCallback(async (
@@ -962,53 +879,13 @@ export function ModelCatalog() {
         </div>
       </header>
       <section inert={lineageView} className="control-stack" aria-label="Model and table controls">
-        <div
-          className={`model-picker ${modelMenuOpen ? 'open' : ''}`}
-          ref={modelPickerRef}
-        >
-          <button
-            ref={modelPickerButtonRef}
-            className="model-picker-trigger"
-            type="button"
-            aria-expanded={modelMenuOpen}
-            aria-controls="model-options"
-            aria-haspopup="menu"
-            onClick={() =>
-              modelMenuOpen ? setModelMenuOpen(false) : openModelMenu()
-            }
-            onKeyDown={modelPickerKeyDown}
-          >
-            <span className="model-picker-label">MODEL</span>
-            <span className="model-picker-value">
-              {activeModel.name}
-            </span>
-            <span className="model-picker-count">
-              {activeModel.tables.length} tables
-            </span>
-            <ChevronDown size={14} />
-          </button>
-          {modelMenuOpen && (
-            <div className="model-menu" id="model-options">
-              {modelOptions.map((option, index) => (
-                <button
-                  type="button"
-                  aria-current={option.id === activeModelId ? 'true' : undefined}
-                  data-active={index === activeModelOptionIndex}
-                  key={option.id}
-                  onMouseEnter={() => setActiveModelOptionIndex(index)}
-                  onClick={() => {
-                    setModelMenuOpen(false);
-                    void selectModel(option.id);
-                    modelPickerButtonRef.current?.focus();
-                  }}
-                >
-                  <strong>{option.name}</strong>
-                  <small>{option.tableCount} tables</small>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <ModelPicker
+          options={modelOptions}
+          activeId={activeModelId}
+          activeName={activeModel.name}
+          activeTableCount={activeModel.tables.length}
+          onSelect={(id) => void selectModel(id)}
+        />
         <div
           className={`search-wrap ${searchFocused ? 'focused' : ''}`}
           onFocus={() => setSearchFocused(true)}
