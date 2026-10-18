@@ -100,8 +100,13 @@
 .lineage-viewport {
   height: 100%;
   overflow: auto;
+  /* Drag and wheel pan the diagram; native scrollbars only add clutter. */
+  scrollbar-width: none;
   background: radial-gradient(#d8d8d0 0.7px, transparent 0.7px);
   background-size: 20px 20px;
+}
+.lineage-viewport::-webkit-scrollbar {
+  display: none;
 }
 .lineage-board-space {
   position: relative;
