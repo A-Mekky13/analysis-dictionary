@@ -173,17 +173,12 @@
   color: #c5c5b7;
 }
 .lineage-depth-controls {
-  position: absolute;
-  top: 14px;
-  left: 18px;
-  right: 18px;
-  z-index: 2;
   display: flex;
   justify-content: space-between;
-  pointer-events: none;
+  padding: 10px 18px;
+  border-bottom: 1px solid #deded6;
 }
 .lineage-depth {
-  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -211,6 +206,13 @@
   border: 0;
   border-radius: 50%;
   background: #e9e9e1;
+}
+.lineage-depth button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lineage-depth.is-empty span {
+  color: #808074;
 }
 .lineage-depth button:hover:not(:disabled) {
   background: #30302a;
@@ -347,8 +349,7 @@
     flex-basis: 100%;
   }
   .lineage-depth-controls {
-    left: 8px;
-    right: 8px;
+    padding: 8px;
   }
   .lineage-dax {
     max-height: 42%;

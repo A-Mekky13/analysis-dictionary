@@ -2,6 +2,12 @@ import type { LineageSnapshot } from './model-types';
 
 export const lineageNodeId = (tableId: string, measureId: string) => `${tableId}\u001f${measureId}`;
 
+/** Generations shown on each side of the selected measure. */
+export const MAX_LINEAGE_DEPTH = 3;
+
+type SideDepth = { available: number; more: boolean; count: number };
+const emptyDepth = (): SideDepth => ({ available: 0, more: false, count: 0 });
+
 /** Edges run from a dependency to the measure which uses it. */
 export function lineageNeighborhood(data: LineageSnapshot, root: string, up: number, down: number, limit = 61) {
   const byId = new Map(data.nodes.map(node => [node.id, node]));
@@ -14,26 +20,42 @@ export function lineageNeighborhood(data: LineageSnapshot, root: string, up: num
     children.get(edge.source)!.add(edge.target);
   }
   const levels = new Map<string, number>();
-  if (!byId.has(root)) return { nodes: [], edges: [], omitted: 0 };
+  if (!byId.has(root)) return { nodes: [], edges: [], omitted: 0, depth: { up: emptyDepth(), down: emptyDepth() } };
   levels.set(root, 0);
-  const walk = (adjacency: Map<string, Set<string>>, depth: number, sign: number) => {
+  /** Assigns levels into `target`; returns how many new measures each generation added. */
+  const walk = (target: Map<string, number>, adjacency: Map<string, Set<string>>, depth: number, sign: number) => {
     let frontier = [root];
     const visited = new Set(frontier);
-    for (let generation = 1; generation <= Math.min(3, Math.max(0, depth)); generation++) {
+    const added: number[] = [];
+    for (let generation = 1; generation <= Math.min(MAX_LINEAGE_DEPTH + 1, Math.max(0, depth)); generation++) {
       const next: string[] = [];
+      let fresh = 0;
       for (const id of frontier) for (const neighbor of adjacency.get(id) ?? []) {
         if (visited.has(neighbor)) continue;
         // A node assigned upstream cannot act as a downstream bridge through a cycle.
-        if (sign > 0 && (levels.get(neighbor) ?? 0) < 0) continue;
+        if (sign > 0 && (target.get(neighbor) ?? 0) < 0) continue;
         visited.add(neighbor);
         next.push(neighbor);
-        if (!levels.has(neighbor)) levels.set(neighbor, generation * sign);
+        if (!target.has(neighbor)) { target.set(neighbor, generation * sign); fresh++; }
       }
+      if (!fresh) break;
+      added.push(fresh);
       frontier = next;
     }
+    return added;
   };
-  walk(parents, up, -1);
-  walk(children, down, 1);
+  // Probe one generation past the maximum so the controls know whether more exists.
+  const side = (added: number[], shown: number): SideDepth => ({
+    available: Math.min(MAX_LINEAGE_DEPTH, added.length),
+    more: added.length > MAX_LINEAGE_DEPTH,
+    count: added.slice(0, shown).reduce((sum, value) => sum + value, 0),
+  });
+  const upProbe = walk(new Map(levels), parents, MAX_LINEAGE_DEPTH + 1, -1);
+  const shownUp = Math.min(MAX_LINEAGE_DEPTH, Math.max(0, up));
+  walk(levels, parents, shownUp, -1);
+  const downProbe = walk(new Map(levels), children, MAX_LINEAGE_DEPTH + 1, 1);
+  const shownDown = Math.min(MAX_LINEAGE_DEPTH, Math.max(0, down));
+  walk(levels, children, shownDown, 1);
   const ids = [...levels.keys()].sort((a, b) => Math.abs(levels.get(a)!) - Math.abs(levels.get(b)!) || byId.get(a)!.name.localeCompare(byId.get(b)!.name) || a.localeCompare(b));
   const visible = new Set(ids.slice(0, Math.max(1, limit)));
   const seenEdges = new Set<string>();
@@ -45,8 +67,10 @@ export function lineageNeighborhood(data: LineageSnapshot, root: string, up: num
       seenEdges.add(key); return true;
     }),
     omitted: ids.length - visible.size,
+    depth: { up: side(upProbe, shownUp), down: side(downProbe, shownDown) },
   };
 }
+
 
 /** Filter before traversal: hidden nodes must never become shortcuts. */
 export function visibleLineage(data: LineageSnapshot, showHidden: boolean): LineageSnapshot {

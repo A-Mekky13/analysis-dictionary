@@ -23,6 +23,7 @@ import {
   visibleLineage,
   groupLineageLeaves,
   orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageBypassPath,
+  MAX_LINEAGE_DEPTH,
 } from '@/lib/measure-lineage';
 import type {
   LineageNode,
@@ -457,32 +458,43 @@ export function MeasureLineage({
     side: 'Uses' | 'Used by',
     value: number,
     update: (v: number) => void,
-  ) => (
-    <div className="lineage-depth">
-      <span>
-        {side}
-        <small>
-          {value} {value === 1 ? 'level' : 'levels'}
-        </small>
-      </span>
-      <button
-        disabled={value === 1}
-        aria-label={side + ': collapse one generation'}
-        title="Collapse one generation"
-        onClick={() => update(value - 1)}
-      >
-        <Minus size={15} />
-      </button>
-      <button
-        disabled={value === 3}
-        aria-label={side + ': expand one generation'}
-        title="Expand one generation"
-        onClick={() => update(value + 1)}
-      >
-        <Plus size={15} />
-      </button>
-    </div>
-  );
+    depth: { available: number; more: boolean; count: number },
+  ) => {
+    // The chosen depth is kept across measures, but only what exists is shown.
+    const shown = Math.min(value, depth.available);
+    const atMaximum = shown === MAX_LINEAGE_DEPTH && depth.more;
+    const summary = !depth.available
+      ? side === 'Uses' ? 'No dependencies' : 'Not used elsewhere'
+      : `${depth.count} ${depth.count === 1 ? 'measure' : 'measures'} · ${shown} ${shown === 1 ? 'level' : 'levels'}` +
+        (atMaximum ? ' (max)' : '');
+    return (
+      <div className={'lineage-depth' + (depth.available ? '' : ' is-empty')}>
+        <span>
+          {side}
+          <small>{summary}</small>
+        </span>
+        <button
+          disabled={shown <= 1}
+          aria-label={side + ': collapse one generation'}
+          title="Collapse one generation"
+          onClick={() => update(shown - 1)}
+        >
+          <Minus size={15} />
+        </button>
+        <button
+          disabled={shown >= depth.available}
+          aria-label={side + ': expand one generation'}
+          title={
+            atMaximum ? `Showing the ${MAX_LINEAGE_DEPTH}-level maximum. Explore a connected measure to go further.`
+              : shown >= depth.available ? 'No further generations' : 'Expand one generation'
+          }
+          onClick={() => update(shown + 1)}
+        >
+          <Plus size={15} />
+        </button>
+      </div>
+    );
+  };
   return (
     <section
       className={'lineage-workspace ' + (motionReduced ? 'motion-reduced' : '')}
@@ -553,6 +565,13 @@ export function MeasureLineage({
           </button>
         </div>
       </div>
+      {current && view && (
+        // Outside the canvas so the controls never sit on top of cards.
+        <div className="lineage-depth-controls">
+          {depthControl('Uses', up, setUp, view.depth.up)}
+          {depthControl('Used by', down, setDown, view.depth.down)}
+        </div>
+      )}
       <div className="lineage-stage">
         <div className="lineage-zoom" aria-label="Lineage zoom controls">
           <button
@@ -579,12 +598,6 @@ export function MeasureLineage({
             <FitToScreenIcon />
           </button>
         </div>
-        {current && (
-          <div className="lineage-depth-controls">
-            {depthControl('Uses', up, setUp)}
-            {depthControl('Used by', down, setDown)}
-          </div>
-        )}
         <div
           ref={viewport}
           className={'lineage-viewport' + (current ? ' can-pan' : '') + (panning ? ' is-panning' : '')}

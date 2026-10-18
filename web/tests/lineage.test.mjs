@@ -169,3 +169,21 @@ test('hover traces all ancestors and their edges, without traversing sibling bra
   const filtered = lineageHoverTrace(edges.filter(e=>e.source!=='b'), 'c');
   assert.ok(!filtered.nodes.has('a'));
 });
+test('depth summary reports available generations, overflow past the maximum and measure counts', () => {
+  const data = fixture([['a','b'], ['b','c'], ['c','d'], ['d','e'], ['e','f'], ['f','g'], ['x','f']]);
+  const view = lineageNeighborhood(data, 'e', 1, 1);
+  assert.deepEqual(view.depth.up, { available: 3, more: true, count: 1 });
+  assert.deepEqual(view.depth.down, { available: 2, more: false, count: 1 });
+  assert.deepEqual(lineageNeighborhood(data, 'e', 3, 3).depth.up, { available: 3, more: true, count: 3 });
+  assert.equal(lineageNeighborhood(data, 'e', 3, 3).depth.down.count, 2);
+  const leaf = lineageNeighborhood(data, 'a', 2, 2);
+  assert.deepEqual(leaf.depth.up, { available: 0, more: false, count: 0 });
+  assert.equal(leaf.depth.down.available, 3);
+  assert.deepEqual(lineageNeighborhood(data, 'missing', 1, 1).depth.down, { available: 0, more: false, count: 0 });
+});
+test('depth summary does not count cycle members twice or bridge through upstream nodes', () => {
+  const view = lineageNeighborhood(fixture([['a','b'], ['b','a'], ['b','c']]), 'b', 3, 3);
+  assert.equal(view.depth.up.count, 1);
+  assert.equal(view.depth.down.count, 1);
+  assert.equal(view.depth.down.available, 1);
+});
