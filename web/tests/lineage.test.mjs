@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageCameraTarget, lineageDegrees, mostUsedMeasures, pushRecentMeasure } from '../lib/measure-lineage.ts';
+import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageCameraTarget, lineageDegrees, mostUsedMeasures, pushRecentMeasure, findLineageMeasure } from '../lib/measure-lineage.ts';
 import { loadLineage } from '../lib/model-loader.ts';
 
 const fixture = (edges) => ({ status: 'complete', unresolvedCount: 0,
@@ -222,4 +222,12 @@ test('recent measures stay most-recent-first, unique and bounded', () => {
   for (const id of ['a', 'b', 'c', 'a']) recent = pushRecentMeasure(recent, id, 3);
   assert.deepEqual(recent, ['a', 'c', 'b']);
   assert.deepEqual(pushRecentMeasure(recent, 'd', 3), ['d', 'a', 'c']);
+});
+test('linked measure names match exactly first, then ignoring case and surrounding spaces', () => {
+  const nodes = [{ id: '1', name: 'Revenue' }, { id: '2', name: 'revenue' }, { id: '3', name: 'Total Leakage %' }];
+  assert.equal(findLineageMeasure(nodes, 'revenue').id, '2');
+  assert.equal(findLineageMeasure(nodes, 'REVENUE').id, '1');
+  assert.equal(findLineageMeasure(nodes, '  total leakage %  ').id, '3');
+  assert.equal(findLineageMeasure(nodes, 'Missing'), undefined);
+  assert.equal(findLineageMeasure(nodes, '   '), undefined);
 });

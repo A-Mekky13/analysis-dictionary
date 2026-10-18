@@ -23,7 +23,7 @@ import {
   visibleLineage,
   groupLineageLeaves,
   orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageBypassPath,
-  lineageCameraTarget, MAX_LINEAGE_DEPTH, lineageDegrees, mostUsedMeasures, pushRecentMeasure,
+  lineageCameraTarget, MAX_LINEAGE_DEPTH, lineageDegrees, mostUsedMeasures, pushRecentMeasure, findLineageMeasure,
 } from '@/lib/measure-lineage';
 import { Highlight } from './highlight';
 import type {
@@ -56,6 +56,8 @@ type Props = {
   onShowHiddenChange: (value: boolean) => void;
   onSelect: (node: LineageNode) => void;
   onDepthChange?: (up: number, down: number) => void;
+  /** A linked measure name matched nothing in this model. */
+  onNameUnresolved?: () => void;
 };
 type Positioned = LineageNode & {
   level: number;
@@ -78,6 +80,7 @@ export function MeasureLineage({
   path,
   modelId,
   initialId,
+  initialName,
   initialUp = 1,
   initialDown = 1,
   motionReduced,
@@ -88,6 +91,7 @@ export function MeasureLineage({
   onShowHiddenChange,
   onSelect,
   onDepthChange,
+  onNameUnresolved,
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -218,6 +222,15 @@ export function MeasureLineage({
     [data, showHidden],
   );
   const current = visibleData?.nodes.find((node) => node.id === root);
+  // Shared links name the measure (names are unique within a model); resolve it to its ID
+  // once lineage has loaded. Search all measures so a hidden one can still be linked.
+  useEffect(() => {
+    if (!data || initialId || !initialName) return;
+    const node = findLineageMeasure(data.nodes, initialName);
+    if (!node) return onNameUnresolved?.();
+    if (node.hidden && !showHidden) onShowHiddenChange(true);
+    onSelect(node);
+  }, [data, initialId, initialName, showHidden, onNameUnresolved, onShowHiddenChange, onSelect]);
   const view = useMemo(
     () =>
       visibleData

@@ -373,8 +373,8 @@ export function ModelCatalog() {
           setShowHidden(true);
         const link = readLineageLink(location.search);
         if (link) {
-          // The node ID starts with its table ID; the name fills in once lineage loads.
-          setLineageTarget({ id: link.measure, name: '', tableId: link.measure.split('\u001f')[0] || undefined });
+          // Links carry the measure name; Lineage resolves it to an ID once its data loads.
+          setLineageTarget({ id: '', name: link.measure });
           setLineageDepth({ up: link.up, down: link.down });
           setLineageView(true);
         }
@@ -585,7 +585,7 @@ export function ModelCatalog() {
     history.replaceState({}, '', url);
   };
   // Keep the Lineage view shareable. Waits for the initial load, which reads these parameters.
-  const lineageMeasure = lineageTarget?.id ?? '';
+  const lineageMeasure = lineageTarget?.name ?? '';
   useEffect(() => {
     if (loading || !activeModelId) return;
     const url = writeLineageLink(new URL(location.href),
@@ -1405,6 +1405,7 @@ export function ModelCatalog() {
             }
             onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })}
             onDepthChange={(up, down) => setLineageDepth({ up, down })}
+            onNameUnresolved={() => setLineageTarget({ id: '', name: '' })}
           />
         </div>
       )}

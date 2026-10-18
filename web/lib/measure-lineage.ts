@@ -124,6 +124,14 @@ export function mostUsedMeasures(data: LineageSnapshot, degrees = lineageDegrees
     .slice(0, limit);
 }
 
+/** Finds a measure by name: exact match first, then ignoring case (links may be hand-typed). */
+export function findLineageMeasure<T extends { name: string }>(nodes: readonly T[], name: string) {
+  const wanted = name.trim();
+  if (!wanted) return undefined;
+  return nodes.find(node => node.name === wanted)
+    ?? nodes.find(node => node.name.toLowerCase() === wanted.toLowerCase());
+}
+
 /** Most-recent-first list of measure IDs, without duplicates. */
 export function pushRecentMeasure(recent: readonly string[], id: string, limit = 6) {
   return [id, ...recent.filter(item => item !== id)].slice(0, limit);

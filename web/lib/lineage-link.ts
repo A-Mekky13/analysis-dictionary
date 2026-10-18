@@ -1,6 +1,7 @@
 import { MAX_LINEAGE_DEPTH } from './measure-lineage.ts';
 
-/** Lineage state carried in the page URL, so a view can be shared or bookmarked. */
+/** Lineage state carried in the page URL, so a view can be shared or bookmarked.
+ *  `measure` is the measure name: readable, and unique within a model. */
 export type LineageLink = { measure: string; up: number; down: number };
 
 const KEYS = ['view', 'measure', 'uses', 'usedby'] as const;
@@ -9,7 +10,7 @@ const depth = (value: string | null) => {
   return Number.isInteger(parsed) && parsed >= 1 ? Math.min(MAX_LINEAGE_DEPTH, parsed) : 1;
 };
 
-/** `?view=lineage&measure=<id>&uses=2&usedby=1`; returns null unless the Lineage view was linked. */
+/** `?view=lineage&measure=Total+Leakage&uses=2&usedby=1`; returns null unless the Lineage view was linked. */
 export function readLineageLink(search: string): LineageLink | null {
   const params = new URLSearchParams(search);
   if (params.get('view') !== 'lineage') return null;
