@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
   Focus,
@@ -58,6 +58,8 @@ type Props = {
   onDepthChange?: (up: number, down: number) => void;
   /** A linked measure name matched nothing in this model. */
   onNameUnresolved?: () => void;
+  /** Leave the selected measure and return to the starting page. */
+  onClear?: () => void;
 };
 type Positioned = LineageNode & {
   level: number;
@@ -92,6 +94,7 @@ export function MeasureLineage({
   onSelect,
   onDepthChange,
   onNameUnresolved,
+  onClear,
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -420,6 +423,33 @@ export function MeasureLineage({
     setSearchOpen(false);
     setHover('');
   };
+  // Back to the starting page. The measure joins the back history, so ← returns to it.
+  const deselect = () => {
+    if (!current || !onClear) return;
+    setHistory((h) => [...h.slice(-49), current]);
+    setDrawer(false);
+    setSearchOpen(false);
+    setQuery('');
+    setHover('');
+    // The board unmounts, so coming back must re-centre rather than keep an old scroll.
+    centeredRoot.current = '';
+    window.dispatchEvent(new Event('ui-tooltips:hide'));
+    onClear();
+  };
+  // Escape closes whatever is open first; only with nothing open does it deselect.
+  const onEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (drawer) return setDrawer(false);
+    if (searchOpen) return setSearchOpen(false);
+    if (document.querySelector('dialog[open]')) return;
+    deselect();
+  });
+  useEffect(() => {
+    if (!active) return;
+    const escape = (event: KeyboardEvent) => onEscape(event);
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [active]);
   const results = useMemo(
     () => searchLineageMeasures(visibleData?.nodes ?? [], query, preferredTableId),
     [visibleData, query, preferredTableId],
@@ -597,10 +627,23 @@ export function MeasureLineage({
         {modelPicker}
         <div className="lineage-search">
           <Search size={16} />
+          {current && onClear && (
+            <span className="lineage-selected">
+              <span>{current.name}</span>
+              <button
+                type="button"
+                aria-label={'Clear ' + current.name + ' and return to the starting page'}
+                title="Back to the starting page (Esc)"
+                onClick={deselect}
+              >
+                <X size={13} />
+              </button>
+            </span>
+          )}
           <input
             ref={search}
             aria-label="Search measures for lineage"
-            placeholder="Find a measure…"
+            placeholder={current ? 'Find another measure…' : 'Find a measure…'}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -612,7 +655,11 @@ export function MeasureLineage({
                 setSearchOpen(false);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setSearchOpen(false);
+              if (e.key === 'Escape' && searchOpen) {
+                // Handled here: the page-level Escape must not also deselect the measure.
+                e.preventDefault();
+                setSearchOpen(false);
+              }
               if (e.key === 'Enter' && results[0]) focus(results[0]);
             }}
           />

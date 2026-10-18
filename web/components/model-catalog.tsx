@@ -1406,6 +1406,7 @@ export function ModelCatalog() {
             onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })}
             onDepthChange={(up, down) => setLineageDepth({ up, down })}
             onNameUnresolved={() => setLineageTarget({ id: '', name: '' })}
+            onClear={() => setLineageTarget({ id: '', name: '' })}
           />
         </div>
       )}

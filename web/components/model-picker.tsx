@@ -42,6 +42,8 @@ export function ModelPicker({ options, activeId, activeName, activeTableCount, o
   const keyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!options.length) return;
     if (event.key === 'Escape') {
+      // Mark it handled so page-level Escape shortcuts don't also act on it.
+      if (open) event.preventDefault();
       setOpen(false);
       return;
     }
