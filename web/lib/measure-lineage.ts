@@ -71,6 +71,32 @@ export function lineageNeighborhood(data: LineageSnapshot, root: string, up: num
   };
 }
 
+type Box = { x: number; y: number; height: number };
+/**
+ * Camera for a newly selected measure: the most readable scale that fits, never below
+ * `minScale`, centred on the whole diagram but always keeping the selected card in view.
+ */
+export function lineageCameraTarget(nodes: Box[], root: Box, viewport: { width: number; height: number },
+  { cardWidth = 220, minScale = 0.75, maxScale = 1, margin = 32 } = {}) {
+  const left = Math.min(...nodes.map(n => n.x)), right = Math.max(...nodes.map(n => n.x + cardWidth));
+  const top = Math.min(...nodes.map(n => n.y)), bottom = Math.max(...nodes.map(n => n.y + n.height));
+  const viewWidth = Math.max(1, viewport.width - 2 * margin), viewHeight = Math.max(1, viewport.height - 2 * margin);
+  const scale = Math.max(minScale, Math.min(maxScale, viewWidth / (right - left), viewHeight / (bottom - top)));
+  const settle = (low: number, high: number, cardLow: number, cardHigh: number, half: number) => {
+    let centre = (low + high) / 2;
+    // Too big to fit: stay inside the diagram rather than showing empty space past its edge.
+    if (high - low > 2 * half) centre = Math.min(high - half, Math.max(low + half, centre));
+    // The selected card wins over everything else.
+    if (cardHigh - cardLow <= 2 * half) centre = Math.min(cardLow + half, Math.max(cardHigh - half, centre));
+    else centre = (cardLow + cardHigh) / 2;
+    return centre;
+  };
+  return {
+    scale,
+    x: settle(left, right, root.x, root.x + cardWidth, viewWidth / 2 / scale),
+    y: settle(top, bottom, root.y, root.y + root.height, viewHeight / 2 / scale),
+  };
+}
 
 /** Filter before traversal: hidden nodes must never become shortcuts. */
 export function visibleLineage(data: LineageSnapshot, showHidden: boolean): LineageSnapshot {

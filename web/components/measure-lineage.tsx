@@ -23,7 +23,7 @@ import {
   visibleLineage,
   groupLineageLeaves,
   orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageBypassPath,
-  MAX_LINEAGE_DEPTH,
+  lineageCameraTarget, MAX_LINEAGE_DEPTH,
 } from '@/lib/measure-lineage';
 import type {
   LineageNode,
@@ -275,15 +275,10 @@ export function MeasureLineage({
     const fromX = (el?.scrollLeft ?? 0) / fromScale;
     const fromY = ((el?.scrollTop ?? 40) - 40) / fromScale;
     if (shouldCenter && node && el) {
-      toX = node.x + 110;
-      toY = node.y + node.height / 2;
-      const left = Math.min(...target.nodes.map(n => n.x));
-      const right = Math.max(...target.nodes.map(n => n.x + 220));
-      const top = Math.min(...target.nodes.map(n => n.y));
-      const bottom = Math.max(...target.nodes.map(n => n.y + n.height));
-      toScale = Math.max(0.85, Math.min(1,
-        (el.clientWidth - 64) / (2 * Math.max(toX - left, right - toX) + 48),
-        (el.clientHeight - 80) / (2 * Math.max(toY - top, bottom - toY) + 24)));
+      const camera = lineageCameraTarget(target.nodes, node, { width: el.clientWidth, height: el.clientHeight });
+      toX = camera.x;
+      toY = camera.y;
+      toScale = camera.scale;
       el.scrollTo({ left: el.scrollLeft, top: el.scrollTop, behavior: 'instant' });
       // Tooltips are anchored to where a card was; the selection is about to move it.
       window.dispatchEvent(new Event('ui-tooltips:hide'));

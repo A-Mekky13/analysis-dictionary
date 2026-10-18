@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge } from '../lib/measure-lineage.ts';
+import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageCameraTarget } from '../lib/measure-lineage.ts';
 import { loadLineage } from '../lib/model-loader.ts';
 
 const fixture = (edges) => ({ status: 'complete', unresolvedCount: 0,
@@ -186,4 +186,21 @@ test('depth summary does not count cycle members twice or bridge through upstrea
   assert.equal(view.depth.up.count, 1);
   assert.equal(view.depth.down.count, 1);
   assert.equal(view.depth.down.available, 1);
+});
+test('camera fits small diagrams, keeps large ones readable and always shows the selected card', () => {
+  const card = (x, y) => ({ x, y, height: 72 });
+  const small = [card(60, 100), card(400, 100), card(740, 100)];
+  const fitted = lineageCameraTarget(small, small[1], { width: 1400, height: 800 });
+  assert.equal(fitted.scale, 1);
+  assert.equal(fitted.x, 510);
+  const tall = [card(60, 0), ...Array.from({ length: 40 }, (_, i) => card(400, i * 94))];
+  const readable = lineageCameraTarget(tall, tall[0], { width: 1400, height: 800 });
+  assert.equal(readable.scale, 0.75);
+  const halfHeight = (800 - 64) / 2 / readable.scale;
+  assert.ok(readable.y - halfHeight <= 0 && readable.y + halfHeight >= 72, 'selected card stays vertically visible');
+  assert.ok(readable.y - halfHeight >= 0, 'camera does not reveal empty space above the diagram');
+  const wide = Array.from({ length: 8 }, (_, i) => card(60 + i * 340, 0));
+  const right = lineageCameraTarget(wide, wide[7], { width: 1000, height: 600 });
+  const halfWidth = (1000 - 64) / 2 / right.scale;
+  assert.ok(right.x + halfWidth >= wide[7].x + 220 && right.x - halfWidth <= wide[7].x);
 });
