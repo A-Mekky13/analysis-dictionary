@@ -58,6 +58,7 @@ import { Highlight } from '@/components/highlight';
 import { ModelPicker } from '@/components/model-picker';
 import { MeasureLineage } from '@/components/measure-lineage';
 import { lineageNodeId } from '@/lib/measure-lineage';
+import { readLineageLink, writeLineageLink } from '@/lib/lineage-link';
 import {
   clampVirtualScroll,
   isCurrentFieldReveal,
@@ -246,6 +247,7 @@ export function ModelCatalog() {
   const [expandedDaxDialog, setExpandedDaxDialog] = useState(false);
   const [lineageView, setLineageView] = useState(false);
   const [lineageTarget, setLineageTarget] = useState<{ id: string; name: string; tableId?: string; hidden?: boolean } | null>(null);
+  const [lineageDepth, setLineageDepth] = useState({ up: 1, down: 1 });
   const [expandedDaxType, setExpandedDaxType] = useState<
     'measure' | 'calculated'
   >('measure');
@@ -369,6 +371,13 @@ export function ModelCatalog() {
         );
         if (graph.tables.find((table) => table.id === requestedTable)?.hidden)
           setShowHidden(true);
+        const link = readLineageLink(location.search);
+        if (link) {
+          // The node ID starts with its table ID; the name fills in once lineage loads.
+          setLineageTarget({ id: link.measure, name: '', tableId: link.measure.split('\u001f')[0] || undefined });
+          setLineageDepth({ up: link.up, down: link.down });
+          setLineageView(true);
+        }
         setLoadingPhase('Opening graph');
         setLoadingProgress(100);
         window.setTimeout(() => {
@@ -575,8 +584,19 @@ export function ModelCatalog() {
     url.searchParams.set('table', tableId);
     history.replaceState({}, '', url);
   };
+  // Keep the Lineage view shareable. Waits for the initial load, which reads these parameters.
+  const lineageMeasure = lineageTarget?.id ?? '';
+  useEffect(() => {
+    if (loading || !activeModelId) return;
+    const url = writeLineageLink(new URL(location.href),
+      lineageView ? { measure: lineageMeasure, up: lineageDepth.up, down: lineageDepth.down } : null);
+    // Measure IDs are only unique within a model, so a lineage link must name its model.
+    if (lineageView) url.searchParams.set('model', activeModelId);
+    if (url.href !== location.href) history.replaceState({}, '', url);
+  }, [loading, activeModelId, lineageView, lineageMeasure, lineageDepth]);
   const selectModel = async (id: string) => {
-    setLineageTarget(null); setLineageView(false);
+    // Switching from inside Lineage stays in Lineage, on that model's starting page.
+    setLineageTarget(lineageView ? { id: '', name: '' } : null);
     const option = modelOptions.find((item) => item.id === id);
     if (!option) return;
     modelRequestRef.current?.abort();
@@ -1357,7 +1377,37 @@ export function ModelCatalog() {
           )}
         </aside>
       )}
-      {lineageTarget && <div className="lineage-host" hidden={!lineageView}><MeasureLineage active={lineageView} key={activeModel.id} path={activeModel.lineagePath} initialId={lineageTarget.id} initialName={lineageTarget.name} tables={activeModel.tables} showHidden={showHidden} onShowHiddenChange={value => { setShowHidden(value); if (!value && lineageTarget?.hidden) setLineageTarget({id:"",name:""}); }} preferredTableId={selectedId} motionReduced={motionReduced} onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })} /></div>}
+      {lineageTarget && (
+        <div className="lineage-host" hidden={!lineageView}>
+          <MeasureLineage
+            active={lineageView}
+            key={activeModel.id}
+            modelId={activeModel.id}
+            path={activeModel.lineagePath}
+            initialId={lineageTarget.id}
+            initialName={lineageTarget.name}
+            initialUp={lineageDepth.up}
+            initialDown={lineageDepth.down}
+            tables={activeModel.tables}
+            showHidden={showHidden}
+            onShowHiddenChange={value => { setShowHidden(value); if (!value && lineageTarget?.hidden) setLineageTarget({id:"",name:""}); }}
+            preferredTableId={selectedId}
+            motionReduced={motionReduced}
+            modelPicker={
+              <ModelPicker
+                className="lineage-model-picker"
+                options={modelOptions}
+                activeId={activeModelId}
+                activeName={activeModel.name}
+                activeTableCount={activeModel.tables.length}
+                onSelect={(id) => void selectModel(id)}
+              />
+            }
+            onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })}
+            onDepthChange={(up, down) => setLineageDepth({ up, down })}
+          />
+        </div>
+      )}
       {expandedDaxDialog && dialogTitle && (
         <div className="dax-dialog-backdrop" role="presentation">
           <dialog

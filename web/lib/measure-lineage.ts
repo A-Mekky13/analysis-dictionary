@@ -98,6 +98,37 @@ export function lineageCameraTarget(nodes: Box[], root: Box, viewport: { width: 
   };
 }
 
+export type LineageDegree = { uses: number; usedBy: number };
+/** Direct connections per measure: how many measures it uses, and how many use it. */
+export function lineageDegrees(data: LineageSnapshot) {
+  const degrees = new Map<string, LineageDegree>(data.nodes.map(node => [node.id, { uses: 0, usedBy: 0 }]));
+  const seen = new Set<string>();
+  for (const edge of data.edges) {
+    const key = JSON.stringify([edge.source, edge.target]);
+    if (edge.source === edge.target || seen.has(key)) continue;
+    const source = degrees.get(edge.source), target = degrees.get(edge.target);
+    if (!source || !target) continue;
+    seen.add(key);
+    source.usedBy++;
+    target.uses++;
+  }
+  return degrees;
+}
+
+/** Measures that the most other measures build on: good starting points for exploring. */
+export function mostUsedMeasures(data: LineageSnapshot, degrees = lineageDegrees(data), limit = 8) {
+  return data.nodes
+    .filter(node => (degrees.get(node.id)?.usedBy ?? 0) > 0)
+    .sort((a, b) => degrees.get(b.id)!.usedBy - degrees.get(a.id)!.usedBy
+      || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    .slice(0, limit);
+}
+
+/** Most-recent-first list of measure IDs, without duplicates. */
+export function pushRecentMeasure(recent: readonly string[], id: string, limit = 6) {
+  return [id, ...recent.filter(item => item !== id)].slice(0, limit);
+}
+
 /** Filter before traversal: hidden nodes must never become shortcuts. */
 export function visibleLineage(data: LineageSnapshot, showHidden: boolean): LineageSnapshot {
   if (showHidden) return data;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageCameraTarget } from '../lib/measure-lineage.ts';
+import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageCameraTarget, lineageDegrees, mostUsedMeasures, pushRecentMeasure } from '../lib/measure-lineage.ts';
 import { loadLineage } from '../lib/model-loader.ts';
 
 const fixture = (edges) => ({ status: 'complete', unresolvedCount: 0,
@@ -203,4 +203,23 @@ test('camera fits small diagrams, keeps large ones readable and always shows the
   const right = lineageCameraTarget(wide, wide[7], { width: 1000, height: 600 });
   const halfWidth = (1000 - 64) / 2 / right.scale;
   assert.ok(right.x + halfWidth >= wide[7].x + 220 && right.x - halfWidth <= wide[7].x);
+});
+test('degrees count direct connections once, ignoring self-references and duplicates', () => {
+  const data = fixture([['a','b'], ['a','c'], ['b','c'], ['a','b'], ['c','c']]);
+  const degrees = lineageDegrees(data);
+  assert.deepEqual(degrees.get('a'), { uses: 0, usedBy: 2 });
+  assert.deepEqual(degrees.get('b'), { uses: 1, usedBy: 1 });
+  assert.deepEqual(degrees.get('c'), { uses: 2, usedBy: 0 });
+});
+test('most-used suggestions rank by direct dependents, skip unused measures and respect the limit', () => {
+  const data = fixture([['base','x'], ['base','y'], ['base','z'], ['mid','x'], ['mid','y'], ['alpha','z']]);
+  assert.deepEqual(mostUsedMeasures(data).map(n => n.id), ['base', 'mid', 'alpha']);
+  assert.deepEqual(mostUsedMeasures(data, lineageDegrees(data), 2).map(n => n.id), ['base', 'mid']);
+  assert.deepEqual(mostUsedMeasures(fixture([])), []);
+});
+test('recent measures stay most-recent-first, unique and bounded', () => {
+  let recent = [];
+  for (const id of ['a', 'b', 'c', 'a']) recent = pushRecentMeasure(recent, id, 3);
+  assert.deepEqual(recent, ['a', 'c', 'b']);
+  assert.deepEqual(pushRecentMeasure(recent, 'd', 3), ['d', 'a', 'c']);
 });
