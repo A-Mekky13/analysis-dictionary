@@ -100,8 +100,13 @@
 .lineage-viewport {
   height: 100%;
   overflow: auto;
+  /* Drag and wheel pan the diagram; native scrollbars only add clutter. */
+  scrollbar-width: none;
   background: radial-gradient(#d8d8d0 0.7px, transparent 0.7px);
   background-size: 20px 20px;
+}
+.lineage-viewport::-webkit-scrollbar {
+  display: none;
 }
 .lineage-board-space {
   position: relative;
@@ -126,10 +131,13 @@
   height: 72px;
   border: 1px solid #cacac0;
   border-radius: 12px;
-  padding: 12px 15px;
+  padding: 9px 15px;
   text-align: left;
   background: #fafaf7;
   box-shadow: 0 3px 10px #28282009;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 .lineage-node:hover {
   border-color: #6d6d61;
@@ -141,14 +149,19 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
+  line-height: 1.2;
+  flex: none;
 }
+/* Long names often differ only at the end, so allow a second line before truncating. */
 .lineage-node strong {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   font-size: 13px;
-  white-space: nowrap;
+  line-height: 1.25;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .lineage-node.is-root {
   background: #30302a;
@@ -160,17 +173,12 @@
   color: #c5c5b7;
 }
 .lineage-depth-controls {
-  position: absolute;
-  top: 14px;
-  left: 18px;
-  right: 18px;
-  z-index: 2;
   display: flex;
   justify-content: space-between;
-  pointer-events: none;
+  padding: 10px 18px;
+  border-bottom: 1px solid #deded6;
 }
 .lineage-depth {
-  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -198,6 +206,13 @@
   border: 0;
   border-radius: 50%;
   background: #e9e9e1;
+}
+.lineage-depth button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lineage-depth.is-empty span {
+  color: #808074;
 }
 .lineage-depth button:hover:not(:disabled) {
   background: #30302a;
@@ -334,8 +349,7 @@
     flex-basis: 100%;
   }
   .lineage-depth-controls {
-    left: 8px;
-    right: 8px;
+    padding: 8px;
   }
   .lineage-dax {
     max-height: 42%;
