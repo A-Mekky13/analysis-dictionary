@@ -82,3 +82,23 @@ export const sortPartitions = (
     return comparison * multiplier || left.name.localeCompare(right.name);
   });
 };
+
+export type FieldTab = 'columns' | 'measures';
+
+/** Keeps the preferred tab unless it has nothing to show and the other tab does,
+ *  e.g. fact tables whose columns are all hidden but whose measures aren't. */
+export const resolveFieldTab = (preferred: FieldTab, counts: Record<FieldTab, number>): FieldTab => {
+  const other = preferred === 'columns' ? 'measures' : 'columns';
+  return counts[preferred] === 0 && counts[other] > 0 ? other : preferred;
+};
+
+/** Explains an empty field list: a filter with no matches, fields that are all hidden, or none at all. */
+export const fieldEmptyMessage = (tab: FieldTab, filter: string, total: number, hidden: number) => {
+  if (filter.trim()) return `No ${tab} match “${filter.trim()}”.`;
+  if (hidden > 0 && hidden === total) return `${total === 1 ? `The only ${tab.slice(0, -1)} is` : `All ${total} ${tab} are`} hidden.`;
+  return `This table has no ${tab}.`;
+};
+
+/** Relationships drawn in the graph: both ends must be visible tables. */
+export const countVisibleLinks = (links: { source: string; target: string }[], visibleIds: Set<string>) =>
+  links.filter((link) => visibleIds.has(link.source) && visibleIds.has(link.target)).length;
