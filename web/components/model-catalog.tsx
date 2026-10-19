@@ -6,6 +6,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -50,7 +51,7 @@ import {
 
 import { useDiagramZoom } from '@/lib/use-diagram-zoom';
 import { SlidingIndicator, Collapse, CopyFeedback, CodeLoading, UiTooltips } from './ui-motion';
-import { rankSearch, searchSuggestions } from '@/lib/search';
+import { countSearchTypes, filterSearchType, rankSearch, searchSuggestions, type SearchType } from '@/lib/search';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatDate } from '@/lib/date-format';
 import { DaxCode } from '@/components/dax-code';
@@ -63,8 +64,12 @@ import {
   clampVirtualScroll,
   isCurrentFieldReveal,
   matchesIndependentWords,
+  countVisibleLinks,
+  fieldEmptyMessage,
+  resolveFieldTab,
   resolveVirtualScroll,
   sortPartitions,
+  type FieldTab,
   type PartitionSort,
   type SortDirection,
 } from '@/lib/catalog-utils';
@@ -109,7 +114,7 @@ function VirtualRows<T>({
   const scrollTopRef = useRef(0);
   const previousRevealKeyRef = useRef<number | undefined>(undefined);
   const rowHeight = 42;
-  const viewportHeight = 224;
+  const viewportHeight = 336;
   useEffect(() => {
     const nextScrollTop = clampVirtualScroll(
       scrollTopRef.current,
@@ -186,6 +191,32 @@ function VirtualRows<T>({
   );
 }
 
+function FieldEmpty({ tab, filter, fields, showHidden, onShowHidden }: {
+  tab: FieldTab;
+  filter: string;
+  fields: { hidden?: boolean }[];
+  showHidden: boolean;
+  onShowHidden: () => void;
+}) {
+  const hidden = showHidden ? 0 : fields.filter((field) => field.hidden).length;
+  return (
+    <p className="field-empty">
+      {fieldEmptyMessage(tab, filter, fields.length, hidden)}
+      {!filter.trim() && hidden > 0 && (
+        <button type="button" onClick={onShowHidden}>Show hidden objects</button>
+      )}
+    </p>
+  );
+}
+
+type HistoryMode = 'push' | 'replace' | 'none';
+// Table, model and view changes push history entries, so the browser's Back button steps through them.
+const writeUrl = (url: URL, mode: HistoryMode) => {
+  if (mode === 'none' || url.href === location.href) return;
+  if (mode === 'push') history.pushState({}, '', url);
+  else history.replaceState({}, '', url);
+};
+
 const subscribeMotion = (callback: () => void) => {
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   media.addEventListener('change', callback);
@@ -203,6 +234,7 @@ export function ModelCatalog() {
     { tableId: string; type: 'column' | 'measure'; name: string } | undefined
   >(undefined);
   const daxDialogRef = useRef<HTMLDialogElement | null>(null);
+  const daxBlockRef = useRef<HTMLDivElement | null>(null);
   const loadStartedRef = useRef(0);
   const daxEpoch = useRef(0);
   const measureRequest = useRef(0);
@@ -219,6 +251,7 @@ export function ModelCatalog() {
   const [selectedId, setSelectedId] = useState('');
   const [showHidden, setShowHidden] = useState(false);
   const [query, setQuery] = useState('');
+  const [searchType, setSearchType] = useState<SearchType | 'all'>('all');
   const [searchFocused, setSearchFocused] = useState(false);
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
@@ -230,7 +263,9 @@ export function ModelCatalog() {
   const [calculatedExpressionCache, setCalculatedExpressionCache] = useState<
     Record<string, string>
   >({});
-  const [panelTab, setPanelTab] = useState<'columns' | 'measures'>('columns');
+  // The tab last chosen, and the table it was chosen on: other tables only treat it as a preference.
+  const [tabChoice, setTabChoice] = useState<{ tab: FieldTab; tableId: string }>({ tab: 'columns', tableId: '' });
+  const setPanelTab = (tab: FieldTab) => setTabChoice({ tab, tableId: selectedIdRef.current });
   const [expandedMeasureId, setExpandedMeasureId] = useState('');
   const [focusedFieldName, setFocusedFieldName] = useState('');
   const [pulseFieldName, setPulseFieldName] = useState('');
@@ -276,6 +311,11 @@ export function ModelCatalog() {
     () => activeModel.tables.filter((table) => showHidden || !table.hidden),
     [activeModel, showHidden],
   );
+  // The header describes what the graph shows; the model picker always counts every table.
+  const visibleLinkCount = useMemo(
+    () => countVisibleLinks(activeModel.links, new Set(visibleTables.map((table) => table.id))),
+    [activeModel.links, visibleTables],
+  );
   const neighborMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
     activeModel.links.forEach((link) => {
@@ -306,6 +346,13 @@ export function ModelCatalog() {
           partitions: selectedTable.partitions ?? [],
         }
       : undefined);
+  const panelTab =
+    tabChoice.tableId === selectedId
+      ? tabChoice.tab
+      : resolveFieldTab(tabChoice.tab, {
+          columns: selectedDetail?.columns.filter((item) => showHidden || !item.hidden).length ?? 0,
+          measures: selectedDetail?.measures.filter((item) => showHidden || !item.hidden).length ?? 0,
+        });
   useEffect(() => {
     if (!loading) return;
     const timer = window.setInterval(
@@ -325,6 +372,7 @@ export function ModelCatalog() {
       if (event.key === 'Escape') {
         if (expandedDaxDialog || lineageView) return;
         setQuery('');
+        setSearchType('all');
         searchInputRef.current?.blur();
       }
     };
@@ -524,13 +572,17 @@ export function ModelCatalog() {
     [query, searchEntries, showHidden, sampleSearch, activeModel.searchPath],
   );
 
-  const suggestions = useMemo(() => searchSuggestions(rankedResults), [rankedResults]);
+  const searchTypeCounts = useMemo(() => countSearchTypes(rankedResults), [rankedResults]);
+  const typedResults = useMemo(() => filterSearchType(rankedResults, searchType), [rankedResults, searchType]);
+  const suggestions = useMemo(() => searchSuggestions(typedResults.results), [typedResults]);
+  const searchTypes = (['table', 'measure', 'column'] as const).filter((type) => searchTypeCounts[type] > 0);
   const searchResults = suggestions.results;
 
   const selectTable = (
     tableId: string,
     kind?: SearchEntry['type'],
     fieldName?: string,
+    historyMode: HistoryMode = 'push',
   ) => {
     if (query.trim())
       setRecentSearches((current) =>
@@ -577,12 +629,14 @@ export function ModelCatalog() {
     setShowAllConnected(false);
     setShowPartitions(false);
     setQuery('');
+    setSearchType('all');
     if (kind === 'measure') setPanelTab('measures');
     if (kind === 'column') setPanelTab('columns');
-    const url = new URL(location.href);
+    // Selecting a table always means the Tables view.
+    const url = writeLineageLink(new URL(location.href), null);
     url.searchParams.set('model', activeModel.id);
     url.searchParams.set('table', tableId);
-    history.replaceState({}, '', url);
+    writeUrl(url, historyMode);
   };
   // Keep the Lineage view shareable. Waits for the initial load, which reads these parameters.
   const lineageMeasure = lineageTarget?.name ?? '';
@@ -592,9 +646,13 @@ export function ModelCatalog() {
       lineageView ? { measure: lineageMeasure, up: lineageDepth.up, down: lineageDepth.down } : null);
     // Measure IDs are only unique within a model, so a lineage link must name its model.
     if (lineageView) url.searchParams.set('model', activeModelId);
-    if (url.href !== location.href) history.replaceState({}, '', url);
+    // Switching between Tables and Lineage is a step Back can undo; changes within Lineage are not.
+    writeUrl(url, (readLineageLink(location.search) !== null) !== lineageView ? 'push' : 'replace');
   }, [loading, activeModelId, lineageView, lineageMeasure, lineageDepth]);
-  const selectModel = async (id: string) => {
+  const selectModel = async (
+    id: string,
+    { tableId = '', historyMode = 'push' }: { tableId?: string; historyMode?: HistoryMode } = {},
+  ) => {
     // Switching from inside Lineage stays in Lineage, on that model's starting page.
     setLineageTarget(lineageView ? { id: '', name: '' } : null);
     const option = modelOptions.find((item) => item.id === id);
@@ -610,8 +668,10 @@ export function ModelCatalog() {
       daxEpoch.current++;
       measureRequest.current++;
       setActiveModelId(id);
-      selectedIdRef.current = '';
-      setSelectedId('');
+      const table = graph.tables.find((item) => item.id === tableId);
+      if (table?.hidden) setShowHidden(true);
+      selectedIdRef.current = table?.id ?? '';
+      setSelectedId(table?.id ?? '');
       setSearchEntries([]);
       setDetails({});
       setDaxCache({});
@@ -624,10 +684,11 @@ export function ModelCatalog() {
       setShowAllConnected(false);
       setShowPartitions(false);
       setQuery('');
+      setSearchType('all');
       const url = new URL(location.href);
       url.searchParams.set('model', id);
       url.searchParams.delete('table');
-      history.replaceState({}, '', url);
+      writeUrl(url, historyMode);
     } catch {
       if (!controller.signal.aborted)
         setToast('Model could not load. Select it again to retry.');
@@ -675,14 +736,14 @@ export function ModelCatalog() {
       const measure = detail.measures.find((item) => item.name === pending.name);
       if (!measure) return;
       setFieldFilter('');
-      setPanelTab('measures');
+      setTabChoice({ tab: 'measures', tableId: detail.id });
       setFocusedFieldName(measure.name);
       void openMeasure(measure, true);
     } else {
       const column = detail.columns.find((item) => item.name === pending.name);
       if (!column) return;
       setFieldFilter('');
-      setPanelTab('columns');
+      setTabChoice({ tab: 'columns', tableId: detail.id });
       setFocusedFieldName(column.name);
     }
     pendingRevealRef.current = undefined;
@@ -767,6 +828,16 @@ export function ModelCatalog() {
     ? (daxCache[expandedMeasure.daxPath ?? '']?.[expandedMeasureId] ??
       expandedMeasure.expression)
     : '';
+  // The formula opens below the list, so bring it into view once it has expanded (and again when it loads).
+  const hasExpression = !!expression;
+  useEffect(() => {
+    if (!expandedMeasureId) return;
+    const timer = setTimeout(
+      () => daxBlockRef.current?.scrollIntoView({ block: 'nearest', behavior: motionReduced ? 'auto' : 'smooth' }),
+      motionReduced ? 0 : 200,
+    );
+    return () => clearTimeout(timer);
+  }, [expandedMeasureId, hasExpression, motionReduced]);
   const calculatedExpressionPath = selectedDetail?.calculatedExpressionPath;
   const calculatedExpression = calculatedExpressionPath
     ? calculatedExpressionCache[calculatedExpressionPath] ?? ''
@@ -837,16 +908,36 @@ export function ModelCatalog() {
     graphRef.current?.fitView();
     setToast('Fitted to screen');
   };
-  const clearSelection = () => {
+  const clearSelection = (historyMode: HistoryMode = 'push') => {
     selectedIdRef.current = '';
     setSelectedId('');
     pendingRevealRef.current = undefined;
     setExpandedDaxDialog(false);
     const url = new URL(location.href);
     url.searchParams.delete('table');
-    history.replaceState({}, '', url);
-    setToast('Selection cleared');
+    writeUrl(url, historyMode);
   };
+  // Back and Forward restore the model, table and view their history entry recorded.
+  const restoreFromUrl = useEffectEvent(() => {
+    const params = new URLSearchParams(location.search);
+    const link = readLineageLink(location.search);
+    setLineageView(!!link);
+    if (link && link.measure !== (lineageTarget?.name ?? '')) setLineageTarget({ id: '', name: link.measure });
+    const modelId = params.get('model') ?? activeModelId;
+    const tableId = params.get('table') ?? '';
+    if (modelId !== activeModelId) {
+      if (modelOptions.some((option) => option.id === modelId)) void selectModel(modelId, { tableId, historyMode: 'none' });
+      return;
+    }
+    if (tableId === selectedIdRef.current) return;
+    if (activeModel.tables.some((table) => table.id === tableId)) selectTable(tableId, undefined, undefined, 'none');
+    else clearSelection('none');
+  });
+  useEffect(() => {
+    const onPopState = () => restoreFromUrl();
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   return (
     <main
@@ -874,7 +965,7 @@ export function ModelCatalog() {
             selectedId={selectedId}
             motionReduced={motionReduced}
             onSelect={(id) => selectTable(id)}
-            onClear={clearSelection}
+            onClear={() => clearSelection()}
           />
         )}
       </div>
@@ -894,8 +985,12 @@ export function ModelCatalog() {
           <span className={`data-mode ${dataMode}`}>
             {dataMode === 'extracted' ? 'Extracted snapshot' : 'Sample data'}
           </span>
-          <span>{visibleTables.length} tables</span>
-          <span>{activeModel.links.length} relationships</span>
+          <span>
+            {visibleTables.length < activeModel.tables.length
+              ? `${visibleTables.length} of ${activeModel.tables.length} tables`
+              : `${visibleTables.length} tables`}
+          </span>
+          <span>{visibleLinkCount} relationships</span>
         </div>
       </header>
       <section inert={lineageView} className="control-stack" aria-label="Model and table controls">
@@ -927,6 +1022,7 @@ export function ModelCatalog() {
             onKeyDown={searchKeyDown}
             onChange={(event) => {
               setQuery(event.target.value);
+              if (!event.target.value.trim()) setSearchType('all');
               setSearchFocused(true);
               setActiveSearchIndex(0);
             }}
@@ -938,23 +1034,58 @@ export function ModelCatalog() {
           />
           {!query && <kbd>Ctrl K</kbd>}
           {query && (
-            <button aria-label="Clear search" onClick={() => setQuery('')}>
+            <button aria-label="Clear search" onClick={() => { setQuery(''); setSearchType('all'); }}>
               <X size={15} />
             </button>
           )}
+          {searchFocused && query.trim() && searchResults.length === 0 && (
+            <div className="search-results">
+              <p className="search-empty">No matches for “{query.trim()}”</p>
+            </div>
+          )}
           {searchFocused && query && searchResults.length > 0 && (
             <div className="search-results">
+              <div className="search-summary">
+                <span>
+                  {typedResults.results.length.toLocaleString()}{' '}
+                  {typedResults.results.length === 1 ? 'match' : 'matches'}
+                </span>
+                {searchTypes.length > 1 && (
+                  <div className="search-filters">
+                    {(['all', ...searchTypes] as const).map((type) => (
+                      <button
+                        type="button"
+                        key={type}
+                        aria-pressed={typedResults.type === type}
+                        // Keep focus in the input so typing and arrow keys carry on.
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setSearchType(type);
+                          setActiveSearchIndex(0);
+                        }}
+                      >
+                        {type === 'all' ? 'All' : `${type[0].toUpperCase()}${type.slice(1)}s`}
+                        {type !== 'all' && <span>{searchTypeCounts[type].toLocaleString()}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               {suggestions.groups.map(({ type, entries: group, remaining }) => {
                 return group.length ? (
                   <div className="search-group" key={type}>
-                    <span className={`search-group-label ${type}`}>
-                      {type}s
-                    </span>
+                    {typedResults.type === 'all' && searchTypes.length > 1 && (
+                      <span className={`search-group-label ${type}`}>
+                        {type}s
+                      </span>
+                    )}
                     {group.map(({ result, index }) => {
                       return (
                         <button
                           data-active={index === activeSearchIndex}
                           key={`${result.type}:${result.tableId}:${result.name}`}
+                          // The visible type label was dropped (the group heading shows it); keep it for screen readers.
+                          aria-label={result.type === 'table' ? `Table ${result.name}` : `${result.type === 'measure' ? 'Measure' : 'Column'} ${result.name} in ${result.tableName}`}
                           onMouseEnter={() => setActiveSearchIndex(index)}
                           onClick={() =>
                             selectTable(
@@ -964,9 +1095,6 @@ export function ModelCatalog() {
                             )
                           }
                         >
-                          <span className={`result-kind ${result.type}`}>
-                            {result.type}
-                          </span>
                           <span>
                             <strong>
                               <Highlight text={result.name} query={query} />
@@ -1012,7 +1140,7 @@ export function ModelCatalog() {
             onChange={(event) => {
               setShowHidden(event.target.checked);
               if (!event.target.checked && selectedTable?.hidden)
-                clearSelection();
+                clearSelection('replace');
             }}
           />
           <EyeOff size={14} />
@@ -1031,7 +1159,7 @@ export function ModelCatalog() {
         <button
           title="Clear selection"
           disabled={!selectedId}
-          onClick={clearSelection}
+          onClick={() => clearSelection()}
         >
           <Focus size={16} />
         </button>
@@ -1072,7 +1200,7 @@ export function ModelCatalog() {
                 <span className="kind-chip hidden">hidden</span>
               )}
             </div>
-            <button aria-label="Close table details" onClick={clearSelection}>
+            <button aria-label="Close table details" onClick={() => clearSelection()}>
               <X size={18} />
             </button>
           </div>
@@ -1212,9 +1340,13 @@ export function ModelCatalog() {
                       )}
                     />
                   ) : (
-                    <p className="field-empty">
-                      No columns match {fieldFilter ? `“${fieldFilter}”` : 'this filter'}.
-                    </p>
+                    <FieldEmpty
+                      tab="columns"
+                      filter={fieldFilter}
+                      fields={selectedDetail.columns}
+                      showHidden={showHidden}
+                      onShowHidden={() => setShowHidden(true)}
+                    />
                   )
                 ) : (
                   visibleMeasures.length ? (
@@ -1249,14 +1381,18 @@ export function ModelCatalog() {
                       )}
                     />
                   ) : (
-                    <p className="field-empty">
-                      No measures match {fieldFilter ? `“${fieldFilter}”` : 'this filter'}.
-                    </p>
+                    <FieldEmpty
+                      tab="measures"
+                      filter={fieldFilter}
+                      fields={selectedDetail.measures}
+                      showHidden={showHidden}
+                      onShowHidden={() => setShowHidden(true)}
+                    />
                   )
                 )}
               </div>
               <Collapse open={!!expandedMeasureId}>
-                <div className="dax-block">
+                <div className="dax-block" ref={daxBlockRef}>
                   <div className="dax-toolbar">
                     <span>
                       {expandedMeasure?.name}

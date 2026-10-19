@@ -338,24 +338,6 @@ button {
 .search-results button:hover {
   background: rgba(23, 23, 22, 0.045);
 }
-.result-kind {
-  align-self: center;
-  color: #999893;
-  font:
-    8px var(--font-geist-mono),
-    monospace;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-.result-kind.table {
-  color: #30312f;
-}
-.result-kind.measure {
-  color: #55758f;
-}
-.result-kind.column {
-  color: #8a7046;
-}
 .search-results strong,
 .search-results small {
   display: block;
@@ -627,8 +609,13 @@ button {
   font-style: normal;
 }
 .field-list {
-  max-height: 224px;
+  max-height: 336px;
   overflow-y: auto;
+}
+.field-list,
+.virtual-list {
+  scrollbar-width: thin;
+  scrollbar-color: #cfcec8 transparent;
 }
 .field-filter {
   display: grid;
@@ -665,6 +652,17 @@ button {
   padding: 20px 2px;
   color: #85847f;
   font-size: 11px;
+}
+.field-empty button {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #33332f;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 .field-row,
 .measure-row {
@@ -710,7 +708,7 @@ button {
   white-space: pre-wrap;
 }
 .virtual-list {
-  height: 224px;
+  height: 336px;
   overflow-y: auto;
 }
 .empty-note {
@@ -1026,6 +1024,8 @@ button:active:not(:disabled),
 
 .dax-block {
   margin: 10px 0 18px;
+  /* Clears the panel's sticky header when scrolled into view. */
+  scroll-margin: 104px 0 16px;
   animation: code-reveal 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .dax-toolbar {
@@ -1405,6 +1405,45 @@ button:focus-visible {
 .motion-reduced .details-ready { animation: none; }
 
 .search-more { margin: 0; padding: 10px 16px; font-size: 11px; color: var(--muted, #77776e); }
+/* The open search menu sits above the hidden-objects toggle below it. */
+.search-wrap.focused { z-index: 3; }
+.search-group button { grid-template-columns: minmax(0, 1fr); padding-left: 16px; }
+.search-summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 13px 8px 16px;
+  border-bottom: 1px solid rgba(23, 23, 22, 0.08);
+  background: rgba(248, 248, 245, 0.98);
+  color: #85847f;
+  font: 9px var(--font-geist-mono), monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.search-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.search-results .search-filters button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  width: auto;
+  padding: 4px 9px;
+  border: 1px solid #dddcd5;
+  border-radius: 999px;
+  color: #6f6e68;
+  font: 10px var(--font-geist-sans), sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.search-results .search-filters button::before { content: none; }
+.search-results .search-filters button span { color: #a3a29c; font: 9px var(--font-geist-mono), monospace; }
+.search-results .search-filters button[aria-pressed='true'] { border-color: #33332f; background: #33332f; color: #fafaf6; }
+.search-results .search-filters button[aria-pressed='true'] span { color: #c9c8c1; }
+.search-empty { margin: 0; padding: 14px 16px; color: #85847f; font-size: 11px; }
 .catalog-recovery { max-width: 540px; margin: 15vh auto; padding: 24px; }
 .catalog-recovery h1 { font-size: 22px; }
 .catalog-recovery button { margin-top: 16px; padding: 10px 16px; border: 1px solid #aaa; border-radius: 8px; }

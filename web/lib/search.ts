@@ -62,3 +62,19 @@ export function rankSearch(
       left.score - right.score || left.name.localeCompare(right.name),
   );
 }
+
+export type SearchType = SearchResult['type'];
+
+/** Result counts per type, for the filter chips above the suggestions. */
+export function countSearchTypes(results: SearchResult[]) {
+  const counts: Record<SearchType, number> = { table: 0, measure: 0, column: 0 };
+  for (const result of results) counts[result.type]++;
+  return counts;
+}
+
+/** Narrows results to one type; a filter that no longer matches anything falls back to all results. */
+export function filterSearchType(results: SearchResult[], type: SearchType | 'all') {
+  if (type === 'all') return { type, results };
+  const filtered = results.filter((result) => result.type === type);
+  return filtered.length ? { type, results: filtered } : { type: 'all' as const, results };
+}
