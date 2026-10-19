@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
   Focus,
@@ -23,8 +23,9 @@ import {
   visibleLineage,
   groupLineageLeaves,
   orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageBypassPath,
-  lineageCameraTarget, MAX_LINEAGE_DEPTH,
+  lineageCameraTarget, MAX_LINEAGE_DEPTH, lineageDegrees, mostUsedMeasures, pushRecentMeasure, findLineageMeasure,
 } from '@/lib/measure-lineage';
+import { Highlight } from './highlight';
 import type {
   LineageNode,
   LineageSnapshot,
@@ -41,14 +42,24 @@ import { FitToScreenIcon } from './fit-to-screen-icon';
 type Props = {
   active: boolean;
   path?: string;
+  modelId: string;
   initialId: string;
   initialName: string;
+  initialUp?: number;
+  initialDown?: number;
   motionReduced: boolean;
   tables: ModelTable[];
   preferredTableId?: string;
   showHidden: boolean;
+  /** Rendered in the toolbar so the model can be changed without leaving Lineage. */
+  modelPicker?: ReactNode;
   onShowHiddenChange: (value: boolean) => void;
   onSelect: (node: LineageNode) => void;
+  onDepthChange?: (up: number, down: number) => void;
+  /** A linked measure name matched nothing in this model. */
+  onNameUnresolved?: () => void;
+  /** Leave the selected measure and return to the starting page. */
+  onClear?: () => void;
 };
 type Positioned = LineageNode & {
   level: number;
@@ -69,13 +80,21 @@ const empty: Frame = { nodes: [], edges: [], width: 800, height: 400 };
 export function MeasureLineage({
   active,
   path,
+  modelId,
   initialId,
+  initialName,
+  initialUp = 1,
+  initialDown = 1,
   motionReduced,
   tables,
   preferredTableId,
   showHidden,
+  modelPicker,
   onShowHiddenChange,
   onSelect,
+  onDepthChange,
+  onNameUnresolved,
+  onClear,
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -111,8 +130,10 @@ export function MeasureLineage({
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(
     new Set(),
   );
-  const [up, setUp] = useState(1),
-    [down, setDown] = useState(1);
+  const [up, setUpState] = useState(initialUp),
+    [down, setDownState] = useState(initialDown);
+  const setUp = (value: number) => { setUpState(value); onDepthChange?.(value, down); };
+  const setDown = (value: number) => { setDownState(value); onDepthChange?.(up, value); };
   const [focusSelected, setFocusSelected] = useState(true);
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -204,6 +225,15 @@ export function MeasureLineage({
     [data, showHidden],
   );
   const current = visibleData?.nodes.find((node) => node.id === root);
+  // Shared links name the measure (names are unique within a model); resolve it to its ID
+  // once lineage has loaded. Search all measures so a hidden one can still be linked.
+  useEffect(() => {
+    if (!data || initialId || !initialName) return;
+    const node = findLineageMeasure(data.nodes, initialName);
+    if (!node) return onNameUnresolved?.();
+    if (node.hidden && !showHidden) onShowHiddenChange(true);
+    onSelect(node);
+  }, [data, initialId, initialName, showHidden, onNameUnresolved, onShowHiddenChange, onSelect]);
   const view = useMemo(
     () =>
       visibleData
@@ -393,9 +423,80 @@ export function MeasureLineage({
     setSearchOpen(false);
     setHover('');
   };
+  // Back to the starting page. The measure joins the back history, so ← returns to it.
+  const deselect = () => {
+    if (!current || !onClear) return;
+    setHistory((h) => [...h.slice(-49), current]);
+    setDrawer(false);
+    setSearchOpen(false);
+    setQuery('');
+    setHover('');
+    // The board unmounts, so coming back must re-centre rather than keep an old scroll.
+    centeredRoot.current = '';
+    window.dispatchEvent(new Event('ui-tooltips:hide'));
+    onClear();
+  };
+  // Escape closes whatever is open first; only with nothing open does it deselect.
+  const onEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (drawer) return setDrawer(false);
+    if (searchOpen) return setSearchOpen(false);
+    if (document.querySelector('dialog[open]')) return;
+    deselect();
+  });
+  useEffect(() => {
+    if (!active) return;
+    const escape = (event: KeyboardEvent) => onEscape(event);
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [active]);
   const results = useMemo(
     () => searchLineageMeasures(visibleData?.nodes ?? [], query, preferredTableId),
     [visibleData, query, preferredTableId],
+  );
+  const degrees = useMemo(() => (visibleData ? lineageDegrees(visibleData) : new Map()), [visibleData]);
+  // Per-viewer convenience only: storage can be unavailable, so every access is guarded.
+  const recentKey = 'analysis-dictionary:lineage-recent:' + modelId;
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem(recentKey) ?? '[]');
+      return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [recorded, setRecorded] = useState('');
+  if (current && current.id !== recorded) {
+    setRecorded(current.id);
+    setRecentIds((previous) => pushRecentMeasure(previous, current.id));
+  }
+  useEffect(() => {
+    try { localStorage.setItem(recentKey, JSON.stringify(recentIds)); } catch { /* storage unavailable */ }
+  }, [recentKey, recentIds]);
+  // The starting page is always three rows of three: one row of recent measures (when there
+  // are any) and most-used measures for the rest, so it fits without scrolling.
+  const recent = useMemo(() => {
+    const byId = new Map((visibleData?.nodes ?? []).map((node) => [node.id, node]));
+    return recentIds.flatMap((id) => byId.get(id) ?? []).slice(0, 3);
+  }, [recentIds, visibleData]);
+  const suggestions = useMemo(() => {
+    if (!visibleData) return [];
+    const shown = new Set(recent.map((node) => node.id));
+    return mostUsedMeasures(visibleData, degrees, Infinity)
+      .filter((node) => !shown.has(node.id))
+      .slice(0, recent.length ? 6 : 9);
+  }, [visibleData, degrees, recent]);
+  const describe = (id: string) => {
+    const degree = degrees.get(id);
+    if (!degree || (!degree.uses && !degree.usedBy)) return 'No lineage';
+    return [degree.uses && `uses ${degree.uses}`, degree.usedBy && `used by ${degree.usedBy}`].filter(Boolean).join(' · ');
+  };
+  const suggestionButton = (node: LineageNode) => (
+    <button key={node.id} type="button" onClick={() => focus(node)}>
+      <strong>{node.name}</strong>
+      <small>{node.tableName}</small>
+      <span className="lineage-degree">{describe(node.id)}</span>
+    </button>
   );
   const positions = new Map(frame.nodes.map(node => [node.id, node]));
   const columnRights = new Map<number,number>();
@@ -523,12 +624,26 @@ export function MeasureLineage({
         >
           <ArrowLeft size={17} />
         </button>
+        {modelPicker}
         <div className="lineage-search">
           <Search size={16} />
+          {current && onClear && (
+            <span className="lineage-selected">
+              <span>{current.name}</span>
+              <button
+                type="button"
+                aria-label={'Clear ' + current.name + ' and return to the starting page'}
+                title="Back to the starting page (Esc)"
+                onClick={deselect}
+              >
+                <X size={13} />
+              </button>
+            </span>
+          )}
           <input
             ref={search}
             aria-label="Search measures for lineage"
-            placeholder="Find a measure…"
+            placeholder={current ? 'Find another measure…' : 'Find a measure…'}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -540,7 +655,11 @@ export function MeasureLineage({
                 setSearchOpen(false);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setSearchOpen(false);
+              if (e.key === 'Escape' && searchOpen) {
+                // Handled here: the page-level Escape must not also deselect the measure.
+                e.preventDefault();
+                setSearchOpen(false);
+              }
               if (e.key === 'Enter' && results[0]) focus(results[0]);
             }}
           />
@@ -554,8 +673,9 @@ export function MeasureLineage({
             >
               {results.map((n) => (
                 <button key={n.id} onClick={() => focus(n)}>
-                  <strong>{n.name}</strong>
+                  <strong><Highlight text={n.name} query={query} /></strong>
                   <small>{n.tableName}</small>
+                  <span className="lineage-degree">{describe(n.id)}</span>
                 </button>
               ))}
               {!results.length && <output className="lineage-search-empty">No measures found.</output>}
@@ -580,7 +700,7 @@ export function MeasureLineage({
         </div>
       )}
       <div className="lineage-stage">
-        <div className="lineage-zoom" aria-label="Lineage zoom controls">
+        {current && <div className="lineage-zoom" aria-label="Lineage zoom controls">
           <button
             title="Zoom out"
             aria-label="Zoom out"
@@ -604,7 +724,7 @@ export function MeasureLineage({
           >
             <FitToScreenIcon />
           </button>
-        </div>
+        </div>}
         <div
           ref={viewport}
           className={'lineage-viewport' + (current ? ' can-pan' : '') + (panning ? ' is-panning' : '')}
@@ -686,10 +806,26 @@ export function MeasureLineage({
           ) : !data ? (
             <p className="lineage-message">Loading lineage…</p>
           ) : !current ? (
-            <div className="lineage-message">
+            <div className="lineage-message lineage-start">
               <Code size={30} />
               <h2>Choose a measure to explore</h2>
-              <p>Search above to open its lineage.</p>
+              <p>
+                {suggestions.length || recent.length
+                  ? 'Search above, or start from one of these.'
+                  : 'Search above to open its lineage.'}
+              </p>
+              {recent.length > 0 && (
+                <section aria-label="Recently viewed measures">
+                  <h3>Recently viewed</h3>
+                  <div className="lineage-start-list">{recent.map(suggestionButton)}</div>
+                </section>
+              )}
+              {suggestions.length > 0 && (
+                <section aria-label="Most used measures">
+                  <h3>Most used</h3>
+                  <div className="lineage-start-list">{suggestions.map(suggestionButton)}</div>
+                </section>
+              )}
             </div>
           ) : (
             <div

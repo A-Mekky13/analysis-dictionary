@@ -51,6 +51,8 @@
   max-width: 440px;
 }
 .lineage-search input {
+  flex: 1;
+  min-width: 8em;
   width: 100%;
   padding: 9px 4px;
   border: 0;
@@ -695,3 +697,131 @@
 .lineage-viewport.can-pan { cursor: auto; touch-action: pan-x pan-y; }
 .lineage-viewport.is-panning { cursor: grabbing; user-select: none; }
 .lineage-viewport.is-panning * { cursor: grabbing !important; }
+
+/* Model switcher inside the Lineage toolbar (same component as the Tables view). */
+.lineage-model-picker {
+  flex: 0 1 260px;
+  min-width: 190px;
+}
+.lineage-model-picker .model-picker-trigger {
+  height: 40px;
+}
+
+/* Direct connection counts in search results and starting suggestions. */
+.lineage-results button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 12px;
+  align-items: baseline;
+}
+.lineage-results button strong { grid-column: 1; }
+.lineage-results button small { grid-column: 1; }
+.lineage-results .lineage-degree { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.lineage-degree {
+  font: 10px var(--font-geist-mono), monospace;
+  color: #85857c;
+  white-space: nowrap;
+}
+.lineage-results mark {
+  padding: 0 1px;
+  background: #deddd6;
+  color: inherit;
+  border-radius: 2px;
+}
+
+/* Starting page: recently viewed and most-used measures. */
+.lineage-message.lineage-start {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 36px 24px;
+}
+.lineage-start section {
+  margin-top: 20px;
+  text-align: left;
+}
+.lineage-start h3 {
+  margin: 0 0 10px;
+  font: 10px var(--font-geist-mono), monospace;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #85857c;
+}
+/* Fixed columns so the nine starting cards always form full rows. */
+.lineage-start-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 900px) {
+  .lineage-start-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .lineage-start-list { grid-template-columns: 1fr; }
+}
+.lineage-start-list button {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid #cacac0;
+  border-radius: 12px;
+  background: #fafaf7;
+  text-align: left;
+}
+.lineage-start-list button:hover {
+  border-color: #6d6d61;
+}
+.lineage-start-list strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  line-height: 1.25;
+  color: #292924;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.lineage-start-list small {
+  font-size: 10px;
+  color: #77776c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Selected measure shown as a removable chip in the search box. */
+.lineage-selected {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  /* The name gets its space first; the input takes the rest. */
+  flex: 0 0 auto;
+  max-width: 60%;
+  min-width: 0;
+  padding: 3px 3px 3px 10px;
+  border-radius: 999px;
+  background: #e9e9e1;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lineage-selected > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lineage-selected button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #6d6d61;
+}
+.lineage-selected button:hover {
+  background: #30302a;
+  color: #fafaf6;
+}
