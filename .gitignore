@@ -21,6 +21,7 @@ extractor/bin/
 extractor/obj/
 
 # Local IDE and OS files
+.claude/
 .vs/
 *.user
 *.suo
