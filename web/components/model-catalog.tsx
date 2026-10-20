@@ -55,6 +55,7 @@ import { countSearchTypes, filterSearchType, rankSearch, searchSuggestions, type
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatDate } from '@/lib/date-format';
 import { DaxCode } from '@/components/dax-code';
+import { formatDax } from '@/lib/dax-format';
 import { Highlight } from '@/components/highlight';
 import { ModelPicker } from '@/components/model-picker';
 import { MeasureLineage } from '@/components/measure-lineage';
@@ -1584,7 +1585,8 @@ export function ModelCatalog() {
               </div>
             </header>
             <pre className="dax-expanded-view">
-              {dialogExpression ? <DaxCode code={dialogExpression} /> : <CodeLoading />}
+              {/* The reading view lays long one-line formulas out; the panel keeps them compact. */}
+              {dialogExpression ? <DaxCode code={formatDax(dialogExpression)} /> : <CodeLoading />}
             </pre>
           </dialog>
         </div>
