@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.AnalysisServices.Tabular;
@@ -16,24 +17,35 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
     private const string RowNumberSegmentStatement = "SELECT [DATABASE_NAME], [DIMENSION_NAME], [TABLE_ID], [PARTITION_NAME], [COLUMN_ID], [SEGMENT_NUMBER], [TABLE_PARTITION_NUMBER], [RECORDS_COUNT] FROM $SYSTEM.DISCOVER_STORAGE_TABLE_COLUMN_SEGMENTS WHERE LEFT([COLUMN_ID], 9) = 'RowNumber'";
 
     private readonly Server _server = new();
+    private readonly int _requestTimeoutSeconds;
+    private readonly Action<string> _log;
 
-    public AnalysisServicesSnapshotReader(string serverName)
+    public AnalysisServicesSnapshotReader(string serverName, Action<string> log)
     {
+        _log = log;
         var connection = new System.Data.Common.DbConnectionStringBuilder {
             ConnectionString = serverName.Contains('=', StringComparison.Ordinal) ? serverName : $"DataSource={serverName}"
         };
         if (!connection.ContainsKey("Connect Timeout")) connection["Connect Timeout"] = 15;
         if (!connection.ContainsKey("Timeout")) connection["Timeout"] = 15;
-        _server.Connect(connection.ConnectionString);
+        _requestTimeoutSeconds = int.TryParse(connection["Timeout"]?.ToString(), out var timeout) && timeout > 0 ? timeout : 15;
+        Timed("Connected", () => _server.Connect(connection.ConnectionString));
     }
 
     public IReadOnlyList<ModelSnapshot> Read(IReadOnlySet<string> modelAllowlist)
     {
         var capturedAt = DateTimeOffset.UtcNow;
-        return _server.Databases
+        // Filter by name before touching .Model: reading a database's model makes the server load its full
+        // metadata, which for every model on a busy server is slow and can run it out of memory.
+        var databases = _server.Databases
             .Cast<Database>()
-            .Where(database => database.Model is not null)
             .Where(database => modelAllowlist.Count == 0 || modelAllowlist.Contains(database.Name))
+            .ToArray();
+        foreach (var missing in modelAllowlist.Where(name => !databases.Any(database => database.Name.Equals(name, StringComparison.OrdinalIgnoreCase))))
+            Console.Error.WriteLine($"Warning: model '{missing}' was not found on the server.");
+        return databases
+            // Counting the tables makes the metadata load happen here, so its time is reported on its own.
+            .Where(database => Timed($"{database.Name}: metadata", () => database.Model?.Tables.Count) is not null)
             .Select(database => ReadDatabase(database, capturedAt))
             .OrderBy(snapshot => snapshot.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -41,8 +53,8 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
 
     private ModelSnapshot ReadDatabase(Database database, DateTimeOffset capturedAt)
     {
-        var rowCounts = ReadRowCounts(database.Name);
-        var partitionCounts = ReadPartitionCounts(database, rowCounts);
+        var rowCounts = Timed($"{database.Name}: row counts", () => ReadRowCounts(database.Name));
+        var partitionCounts = Timed($"{database.Name}: partition row counts", () => ReadPartitionCounts(database, rowCounts));
         var tableIds = database.Model.Tables.ToDictionary(
             table => table,
             table => StableId(table.LineageTag, database.Name, table.Name));
@@ -57,7 +69,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
                 tableIds[relationship.ToColumn.Table]))
             .ToArray();
 
-        var lineage = DaxMeasureLineage.Build(tables);
+        var lineage = Timed($"{database.Name}: measure lineage", () => DaxMeasureLineage.Build(tables));
         if (lineage.Status != "complete")
             Console.Error.WriteLine($"Warning: {database.Name}: measure lineage {lineage.Status}; {lineage.UnresolvedCount} unresolved references. {lineage.Warning}");
         return new ModelSnapshot(1, StableId(database.ID, database.Name), database.Name, capturedAt, tables, relationships, lineage);
@@ -133,7 +145,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         var request = new XElement(xmla + "Execute",
             new XElement(xmla + "Command", new XElement(xmla + "Statement", RowNumberSegmentStatement)),
             new XElement(xmla + "Properties", new XElement(xmla + "PropertyList",
-                new XElement(xmla + "Catalog", modelName), new XElement(xmla + "Timeout", "15"),
+                new XElement(xmla + "Catalog", modelName), new XElement(xmla + "Timeout", _requestTimeoutSeconds),
                 new XElement(xmla + "Format", "Tabular"))));
         var envelope = new XElement(XName.Get("Envelope", "http://schemas.xmlsoap.org/soap/envelope/"),
             new XElement(XName.Get("Body", "http://schemas.xmlsoap.org/soap/envelope/"), request));
@@ -265,6 +277,17 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         if (!string.IsNullOrWhiteSpace(preferred)) return preferred;
         return string.Join("--", fallbackParts).Trim().ToLowerInvariant().Replace(' ', '-');
     }
+
+    /// <summary>Runs a step and logs how long it took, so a slow extraction shows which step is slow.</summary>
+    private T Timed<T>(string step, Func<T> action)
+    {
+        var watch = Stopwatch.StartNew();
+        var result = action();
+        _log($"{step} ({watch.Elapsed.TotalSeconds:0.0}s)");
+        return result;
+    }
+
+    private void Timed(string step, Action action) => Timed(step, () => { action(); return true; });
 
     public void Dispose() => _server.Dispose();
 }

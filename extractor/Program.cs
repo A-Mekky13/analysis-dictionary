@@ -4,9 +4,15 @@ try
 {
     var options = CliOptions.Parse(args);
     using var writerLock = SnapshotLock.Acquire(options.OutputDirectory);
-    using var reader = new AnalysisServicesSnapshotReader(options.Server);
-    var snapshots = reader.Read(options.ModelAllowlist);
+    // Each attempt reconnects: a busy server may have dropped the previous session.
+    var snapshots = await ServerRetry.RunAsync(() =>
+    {
+        using var reader = new AnalysisServicesSnapshotReader(options.Server, Console.WriteLine);
+        return reader.Read(options.ModelAllowlist);
+    }, ServerRetry.DefaultDelays, Console.Error.WriteLine);
+    var writing = System.Diagnostics.Stopwatch.StartNew();
     await SnapshotWriter.WriteAsync(options.OutputDirectory, snapshots);
+    Console.WriteLine($"Wrote snapshot files ({writing.Elapsed.TotalSeconds:0.0}s)");
 
     Console.WriteLine($"Published {snapshots.Count} model snapshot(s) to {Path.GetFullPath(options.OutputDirectory)}.");
     return 0;

@@ -192,8 +192,34 @@ try
     Check(PartitionRowCountDiscoverer.Parse(segments.Replace("<RECORDS_COUNT>3</RECORDS_COUNT>", "<RECORDS_COUNT>-1</RECORDS_COUNT>"), "M").Warning is not null, "Negative partition counts must fail soft");
     Console.WriteLine("PASS: partition segments, model scope, repeated columns, zero, completeness, reconciliation and overflow");
     Console.WriteLine("PASS: storage row count parsing, internal rows, invalid values and XMLA errors");
+
+    Check(ServerRetry.TransientReason(new Exception("There's not enough memory to complete this operation.")) == "server out of memory", "Server memory pressure must be retried");
+    Check(ServerRetry.TransientReason(new Exception("The XML for Analysis request timed out before it was completed. Timeout value: 120 sec.")) == "request timed out", "Request timeouts must be retried");
+    Check(ServerRetry.TransientReason(new Exception("outer", new Exception("A connection cannot be made. Ensure that the server is running."))) == "server not accepting connections", "Inner connection failures must be retried");
+    Check(ServerRetry.TransientReason(new ConnectionException()) == "server not accepting connections", "Connection exceptions must be retried by type");
+    Check(ServerRetry.TransientReason(new Exception("Either the user does not have access or the database does not exist.")) is null, "Permission and naming errors must fail at once");
+    var waits = new List<TimeSpan>();
+    var logs = new List<string>();
+    var calls = 0;
+    var recovered = await ServerRetry.RunAsync(() => ++calls < 3 ? throw new Exception("not enough memory") : "ok", ServerRetry.DefaultDelays, logs.Add, delay => { waits.Add(delay); return Task.CompletedTask; });
+    Check(recovered == "ok" && calls == 3 && waits.SequenceEqual(ServerRetry.DefaultDelays) && logs.Count == 2 && logs[1].Contains("attempt 3 of 3"), "Transient failures must retry with the configured delays and report each attempt");
+    calls = 0;
+    waits.Clear();
+    var gaveUp = false;
+    try { await ServerRetry.RunAsync<string>(() => { calls++; throw new Exception("timed out"); }, ServerRetry.DefaultDelays, _ => { }, delay => { waits.Add(delay); return Task.CompletedTask; }); }
+    catch (Exception exception) when (exception.Message == "timed out") { gaveUp = true; }
+    Check(gaveUp && calls == 3 && waits.Count == 2, "Retries must stop after the last attempt and surface the error");
+    calls = 0;
+    var failedFast = false;
+    try { await ServerRetry.RunAsync<string>(() => { calls++; throw new InvalidOperationException("bad server name"); }, ServerRetry.DefaultDelays, _ => { }, _ => throw new Exception("must not wait")); }
+    catch (InvalidOperationException) { failedFast = true; }
+    Check(failedFast && calls == 1, "Non-transient errors must not be retried");
+    Console.WriteLine("PASS: server retry classification, delays, give-up and fail-fast");
 }
 finally { if (Directory.Exists(output)) Directory.Delete(output, true); }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+
+// Stands in for the Analysis Services client's ConnectionException, which retries match by type name.
+internal sealed class ConnectionException() : Exception("connect failed");
 
