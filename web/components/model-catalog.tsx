@@ -55,7 +55,7 @@ import { countSearchTypes, filterSearchType, rankSearch, searchSuggestions, type
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatDate } from '@/lib/date-format';
 import { DaxCode } from '@/components/dax-code';
-import { formatDax } from '@/lib/dax-format';
+import { DaxReadingDialog } from '@/components/dax-reading-dialog';
 import { Highlight } from '@/components/highlight';
 import { ModelPicker } from '@/components/model-picker';
 import { MeasureLineage } from '@/components/measure-lineage';
@@ -234,7 +234,6 @@ export function ModelCatalog() {
   const pendingRevealRef = useRef<
     { tableId: string; type: 'column' | 'measure'; name: string } | undefined
   >(undefined);
-  const daxDialogRef = useRef<HTMLDialogElement | null>(null);
   const daxBlockRef = useRef<HTMLDivElement | null>(null);
   const loadStartedRef = useRef(0);
   const daxEpoch = useRef(0);
@@ -491,30 +490,6 @@ export function ModelCatalog() {
       controller.abort();
     };
   }, [activeModel]);
-
-  useEffect(() => {
-    if (!expandedDaxDialog) return;
-    const dialog = daxDialogRef.current;
-    if (!dialog) return;
-    const closeDialog = () => setExpandedDaxDialog(false);
-    const cancelDialog = (event: Event) => {
-      event.preventDefault();
-      dialog.close();
-    };
-    const closeOnBackdrop = (event: MouseEvent) => {
-      if (event.target === dialog) dialog.close();
-    };
-    dialog.addEventListener('close', closeDialog);
-    dialog.addEventListener('cancel', cancelDialog);
-    dialog.addEventListener('click', closeOnBackdrop);
-    if (!dialog.open) dialog.showModal();
-    return () => {
-      dialog.removeEventListener('close', closeDialog);
-      dialog.removeEventListener('cancel', cancelDialog);
-      dialog.removeEventListener('click', closeOnBackdrop);
-      if (dialog.open) dialog.close();
-    };
-  }, [expandedDaxDialog]);
 
   const sampleSearch = useMemo(
     () =>
@@ -1554,42 +1529,14 @@ export function ModelCatalog() {
         </div>
       )}
       {expandedDaxDialog && dialogTitle && (
-        <div className="dax-dialog-backdrop" role="presentation">
-          <dialog
-            ref={daxDialogRef}
-            className="dax-dialog"
-            aria-modal="true"
-            aria-labelledby="expanded-dax-title"
-          >
-            <header>
-              <div>
-                <span>
-                  {expandedDaxType === 'calculated'
-                    ? 'Calculated table expression'
-                    : 'Measure expression'}
-                </span>
-                <h2 id="expanded-dax-title">
-                  {dialogTitle}
-                </h2>
-              </div>
-              <div>
-                <button onClick={() => void copyExpandedDax()} aria-label="Copy expression">
-                  <CopyFeedback copied={copiedLabel === (expandedDaxType === 'calculated' ? 'DAX expression' : 'Measure')} /> Copy expression
-                </button>
-                <button
-                  onClick={() => daxDialogRef.current?.close()}
-                  aria-label="Close expanded DAX reading view"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </header>
-            <pre className="dax-expanded-view">
-              {/* The reading view lays long one-line formulas out; the panel keeps them compact. */}
-              {dialogExpression ? <DaxCode code={formatDax(dialogExpression)} /> : <CodeLoading />}
-            </pre>
-          </dialog>
-        </div>
+        <DaxReadingDialog
+          label={expandedDaxType === 'calculated' ? 'Calculated table expression' : 'Measure expression'}
+          title={dialogTitle}
+          expression={dialogExpression}
+          copied={copiedLabel === (expandedDaxType === 'calculated' ? 'DAX expression' : 'Measure')}
+          onCopy={() => void copyExpandedDax()}
+          onClose={() => setExpandedDaxDialog(false)}
+        />
       )}
       {toast && (
         <output className="toast">
