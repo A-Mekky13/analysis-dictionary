@@ -26,8 +26,7 @@ import {
   Info,
   Layers3,
   Maximize2,
-  Pause,
-  Play,
+  Orbit,
   Search,
   X,
 } from 'lucide-react';
@@ -1221,7 +1220,7 @@ export function ModelCatalog() {
           aria-pressed={motionReduced}
           onClick={() => setMotionReduced(!motionReduced)}
         >
-          {motionReduced ? <Play size={16} /> : <Pause size={16} />}
+          <Orbit size={16} />
         </button>
         <button
           title="Graph help"

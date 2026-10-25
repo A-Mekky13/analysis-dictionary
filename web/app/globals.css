@@ -1192,6 +1192,14 @@ button:focus-visible {
   color: #1e1e1c;
   transform: translateY(-2px);
 }
+.canvas-tools button[aria-pressed='true'] {
+  border-color: #30302a;
+  color: #fafaf7;
+  background: #30302a;
+}
+.canvas-tools button[aria-pressed='true']:hover {
+  color: #fafaf7;
+}
 .canvas-tools button:disabled {
   opacity: 0.35;
   cursor: default;
