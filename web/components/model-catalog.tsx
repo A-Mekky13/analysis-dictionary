@@ -14,6 +14,7 @@ import {
 } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
+  ArrowRight,
   Braces,
   Check,
   ChevronDown,
@@ -541,6 +542,49 @@ export function ModelCatalog() {
     [query, searchEntries, showHidden, sampleSearch, activeModel.searchPath],
   );
 
+  // Other models' search indexes load on first search, so results can say where else a name exists.
+  const [otherSearch, setOtherSearch] = useState<Record<string, SearchEntry[]>>({});
+  const searching = searchFocused && !!query.trim();
+  useEffect(() => {
+    if (!searching) return;
+    const controller = new AbortController();
+    for (const option of modelOptions) {
+      if (option.id === activeModelId || option.source !== 'extracted' || otherSearch[option.id]) continue;
+      loadSearch(option.searchPath, controller.signal)
+        .then((entries) => {
+          if (!controller.signal.aborted) setOtherSearch((current) => ({ ...current, [option.id]: entries }));
+        })
+        .catch(() => {
+          // Optional hint only; the current model's search is unaffected.
+        });
+    }
+    return () => controller.abort();
+  }, [searching, modelOptions, activeModelId, otherSearch]);
+  const otherModelMatches = useMemo(
+    () =>
+      query.trim()
+        ? modelOptions
+            .filter((option) => option.id !== activeModelId && otherSearch[option.id])
+            .map((option) => ({ id: option.id, name: option.name, count: rankSearch(otherSearch[option.id], query, showHidden).length }))
+            .filter((match) => match.count > 0)
+        : [],
+    [query, modelOptions, activeModelId, otherSearch, showHidden],
+  );
+  const searchElsewhere = otherModelMatches.map((match) => (
+    <button
+      type="button"
+      className="search-elsewhere"
+      key={match.id}
+      // Keep focus in the input so the search stays open on the other model.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => void selectModel(match.id, { keepQuery: true })}
+    >
+      <span>
+        Also in <strong>{match.name}</strong>: {match.count.toLocaleString()} {match.count === 1 ? 'match' : 'matches'}
+      </span>
+      <ArrowRight size={13} />
+    </button>
+  ));
   const searchTypeCounts = useMemo(() => countSearchTypes(rankedResults), [rankedResults]);
   const typedResults = useMemo(() => filterSearchType(rankedResults, searchType), [rankedResults, searchType]);
   const suggestions = useMemo(() => searchSuggestions(typedResults.results), [typedResults]);
@@ -628,7 +672,11 @@ export function ModelCatalog() {
   }, [loading, activeModelId, lineageView, lineageMeasure, lineageDepth]);
   const selectModel = async (
     id: string,
-    { tableId = '', historyMode = 'push' }: { tableId?: string; historyMode?: HistoryMode } = {},
+    {
+      tableId = '',
+      historyMode = 'push',
+      keepQuery = false,
+    }: { tableId?: string; historyMode?: HistoryMode; keepQuery?: boolean } = {},
   ) => {
     // Switching from inside Lineage stays in Lineage, on that model's starting page.
     setLineageTarget(lineageView ? { id: '', name: '' } : null);
@@ -649,7 +697,8 @@ export function ModelCatalog() {
       if (table?.hidden) setShowHidden(true);
       selectedIdRef.current = table?.id ?? '';
       setSelectedId(table?.id ?? '');
-      setSearchEntries([]);
+      // Reuse an index already loaded for the "Also in" hint, so a kept search shows results at once.
+      setSearchEntries(otherSearch[id] ?? []);
       setDetails({});
       setDaxCache({});
       setCalculatedExpressionCache({});
@@ -660,8 +709,11 @@ export function ModelCatalog() {
       pendingRevealRef.current = undefined;
       setShowAllConnected(false);
       setShowPartitions(false);
-      setQuery('');
-      setSearchType('all');
+      if (!keepQuery) {
+        setQuery('');
+        setSearchType('all');
+      }
+      setActiveSearchIndex(0);
       const url = new URL(location.href);
       url.searchParams.set('model', id);
       url.searchParams.delete('table');
@@ -1039,7 +1091,8 @@ export function ModelCatalog() {
           )}
           {searchFocused && query.trim() && searchResults.length === 0 && (
             <div className="search-results">
-              <p className="search-empty">No matches for “{query.trim()}”</p>
+              <p className="search-empty">No matches for “{query.trim()}” in {activeModel.name}</p>
+              {searchElsewhere}
             </div>
           )}
           {searchFocused && query && searchResults.length > 0 && (
@@ -1111,6 +1164,7 @@ export function ModelCatalog() {
                   </div>
                 ) : null;
               })}
+              {searchElsewhere}
             </div>
           )}
           {searchFocused && !query && recentSearches.length > 0 && (
