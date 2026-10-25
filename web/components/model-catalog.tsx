@@ -22,13 +22,13 @@ import {
   Columns3,
   Database,
   EyeOff,
-  Focus,
   GitBranch,
   Info,
   Layers3,
   Maximize2,
+  Pause,
+  Play,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -933,10 +933,7 @@ export function ModelCatalog() {
       setPartitionDirection(sort === 'name' ? 'asc' : 'desc');
     }
   };
-  const fitView = () => {
-    graphRef.current?.fitView();
-    setToast('Fitted to screen');
-  };
+  const fitView = () => graphRef.current?.fitView();
   const clearSelection = (historyMode: HistoryMode = 'push') => {
     selectedIdRef.current = '';
     setSelectedId('');
@@ -1210,23 +1207,16 @@ export function ModelCatalog() {
           <FitToScreenIcon />
         </button>
         <button
-          title="Clear selection"
-          disabled={!selectedId}
-          onClick={() => clearSelection()}
-        >
-          <Focus size={16} />
-        </button>
-        <button
           title={motionReduced ? 'Enable motion' : 'Reduce motion'}
-          onClick={() => {
-            setMotionReduced(!motionReduced);
-            setToast(motionReduced ? 'Motion enabled' : 'Motion reduced');
-          }}
+          aria-label="Reduce motion"
+          aria-pressed={motionReduced}
+          onClick={() => setMotionReduced(!motionReduced)}
         >
-          <Sparkles size={16} />
+          {motionReduced ? <Play size={16} /> : <Pause size={16} />}
         </button>
         <button
           title="Graph help"
+          aria-label="Graph help"
           aria-expanded={infoOpen}
           onClick={() => setInfoOpen((value) => !value)}
         >
