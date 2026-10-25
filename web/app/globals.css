@@ -1192,6 +1192,14 @@ button:focus-visible {
   color: #1e1e1c;
   transform: translateY(-2px);
 }
+.canvas-tools button[aria-pressed='true'] {
+  border-color: #30302a;
+  color: #fafaf7;
+  background: #30302a;
+}
+.canvas-tools button[aria-pressed='true']:hover {
+  color: #fafaf7;
+}
 .canvas-tools button:disabled {
   opacity: 0.35;
   cursor: default;
@@ -1203,7 +1211,7 @@ button:focus-visible {
   bottom: 70px;
   display: grid;
   gap: 7px;
-  width: 230px;
+  width: 270px;
   border: 1px solid #cecdc7;
   border-radius: 14px;
   padding: 16px;
@@ -1443,6 +1451,21 @@ button:focus-visible {
 .search-results .search-filters button[aria-pressed='true'] { border-color: #33332f; background: #33332f; color: #fafaf6; }
 .search-results .search-filters button[aria-pressed='true'] span { color: #c9c8c1; }
 .search-empty { margin: 0; padding: 14px 16px; color: #85847f; font-size: 11px; }
+
+/* "Also in <model>" rows at the bottom of search results: switch model and keep the search. */
+.search-results .search-elsewhere {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 16px;
+  border-top: 1px solid rgba(23, 23, 22, 0.08);
+  border-bottom: 0;
+  color: #6f6e68;
+  font-size: 11px;
+}
+.search-results .search-elsewhere strong { display: inline; color: #33332f; font-size: 11px; font-weight: 600; }
+.search-results .search-elsewhere svg { margin-left: auto; color: #a3a29c; }
+.search-results .search-elsewhere:hover svg { color: #33332f; }
 .catalog-recovery { max-width: 540px; margin: 15vh auto; padding: 24px; }
 .catalog-recovery h1 { font-size: 22px; }
 .catalog-recovery button { margin-top: 16px; padding: 10px 16px; border: 1px solid #aaa; border-radius: 8px; }

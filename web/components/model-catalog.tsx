@@ -14,6 +14,7 @@ import {
 } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
+  ArrowRight,
   Braces,
   Check,
   ChevronDown,
@@ -21,13 +22,12 @@ import {
   Columns3,
   Database,
   EyeOff,
-  Focus,
   GitBranch,
   Info,
   Layers3,
   Maximize2,
+  Orbit,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -210,6 +210,15 @@ function FieldEmpty({ tab, filter, fields, showHidden, onShowHidden }: {
   );
 }
 
+const LAST_MODEL_KEY = 'analysis-dictionary:last-model';
+const readLastModel = () => {
+  try {
+    return localStorage.getItem(LAST_MODEL_KEY);
+  } catch {
+    return null;
+  }
+};
+
 type HistoryMode = 'push' | 'replace' | 'none';
 // Table, model and view changes push history entries, so the browser's Back button steps through them.
 const writeUrl = (url: URL, mode: HistoryMode) => {
@@ -379,7 +388,8 @@ export function ModelCatalog() {
         const options = await loadModelOptions(controller.signal);
         setLoadingPhase('Reading model graph');
         setLoadingProgress(42);
-        const requested = new URLSearchParams(location.search).get('model');
+        // A link's model wins; otherwise reopen the model used last on this browser.
+        const requested = new URLSearchParams(location.search).get('model') ?? readLastModel();
         const option =
           options.find((item) => item.id === requested) ?? options[0];
         if (!option)
@@ -531,6 +541,49 @@ export function ModelCatalog() {
     [query, searchEntries, showHidden, sampleSearch, activeModel.searchPath],
   );
 
+  // Other models' search indexes load on first search, so results can say where else a name exists.
+  const [otherSearch, setOtherSearch] = useState<Record<string, SearchEntry[]>>({});
+  const searching = searchFocused && !!query.trim();
+  useEffect(() => {
+    if (!searching) return;
+    const controller = new AbortController();
+    for (const option of modelOptions) {
+      if (option.id === activeModelId || option.source !== 'extracted' || otherSearch[option.id]) continue;
+      loadSearch(option.searchPath, controller.signal)
+        .then((entries) => {
+          if (!controller.signal.aborted) setOtherSearch((current) => ({ ...current, [option.id]: entries }));
+        })
+        .catch(() => {
+          // Optional hint only; the current model's search is unaffected.
+        });
+    }
+    return () => controller.abort();
+  }, [searching, modelOptions, activeModelId, otherSearch]);
+  const otherModelMatches = useMemo(
+    () =>
+      query.trim()
+        ? modelOptions
+            .filter((option) => option.id !== activeModelId && otherSearch[option.id])
+            .map((option) => ({ id: option.id, name: option.name, count: rankSearch(otherSearch[option.id], query, showHidden).length }))
+            .filter((match) => match.count > 0)
+        : [],
+    [query, modelOptions, activeModelId, otherSearch, showHidden],
+  );
+  const searchElsewhere = otherModelMatches.map((match) => (
+    <button
+      type="button"
+      className="search-elsewhere"
+      key={match.id}
+      // Keep focus in the input so the search stays open on the other model.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => void selectModel(match.id, { keepQuery: true })}
+    >
+      <span>
+        Also in <strong>{match.name}</strong>: {match.count.toLocaleString()} {match.count === 1 ? 'match' : 'matches'}
+      </span>
+      <ArrowRight size={13} />
+    </button>
+  ));
   const searchTypeCounts = useMemo(() => countSearchTypes(rankedResults), [rankedResults]);
   const typedResults = useMemo(() => filterSearchType(rankedResults, searchType), [rankedResults, searchType]);
   const suggestions = useMemo(() => searchSuggestions(typedResults.results), [typedResults]);
@@ -597,6 +650,23 @@ export function ModelCatalog() {
     url.searchParams.set('table', tableId);
     writeUrl(url, historyMode);
   };
+  useEffect(() => {
+    if (!activeModelId || dataMode !== 'extracted') return;
+    try {
+      localStorage.setItem(LAST_MODEL_KEY, activeModelId);
+    } catch {
+      // Remembering the model is a convenience only.
+    }
+  }, [activeModelId, dataMode]);
+  // Name the browser tab after what's open, so tabs and Back/Forward history are told apart.
+  const titleSubject = lineageView
+    ? [lineageTarget?.name, 'Lineage'].filter(Boolean).join(' · ')
+    : selectedTable?.name ?? '';
+  useEffect(() => {
+    if (loading) return;
+    const parts = [titleSubject, activeModel.name].filter(Boolean);
+    document.title = parts.length ? `${parts.join(' · ')} — Analysis Dictionary` : 'Analysis Dictionary';
+  }, [loading, titleSubject, activeModel.name]);
   // Keep the Lineage view shareable. Waits for the initial load, which reads these parameters.
   const lineageMeasure = lineageTarget?.name ?? '';
   useEffect(() => {
@@ -610,7 +680,11 @@ export function ModelCatalog() {
   }, [loading, activeModelId, lineageView, lineageMeasure, lineageDepth]);
   const selectModel = async (
     id: string,
-    { tableId = '', historyMode = 'push' }: { tableId?: string; historyMode?: HistoryMode } = {},
+    {
+      tableId = '',
+      historyMode = 'push',
+      keepQuery = false,
+    }: { tableId?: string; historyMode?: HistoryMode; keepQuery?: boolean } = {},
   ) => {
     // Switching from inside Lineage stays in Lineage, on that model's starting page.
     setLineageTarget(lineageView ? { id: '', name: '' } : null);
@@ -631,7 +705,8 @@ export function ModelCatalog() {
       if (table?.hidden) setShowHidden(true);
       selectedIdRef.current = table?.id ?? '';
       setSelectedId(table?.id ?? '');
-      setSearchEntries([]);
+      // Reuse an index already loaded for the "Also in" hint, so a kept search shows results at once.
+      setSearchEntries(otherSearch[id] ?? []);
       setDetails({});
       setDaxCache({});
       setCalculatedExpressionCache({});
@@ -642,8 +717,11 @@ export function ModelCatalog() {
       pendingRevealRef.current = undefined;
       setShowAllConnected(false);
       setShowPartitions(false);
-      setQuery('');
-      setSearchType('all');
+      if (!keepQuery) {
+        setQuery('');
+        setSearchType('all');
+      }
+      setActiveSearchIndex(0);
       const url = new URL(location.href);
       url.searchParams.set('model', id);
       url.searchParams.delete('table');
@@ -863,10 +941,7 @@ export function ModelCatalog() {
       setPartitionDirection(sort === 'name' ? 'asc' : 'desc');
     }
   };
-  const fitView = () => {
-    graphRef.current?.fitView();
-    setToast('Fitted to screen');
-  };
+  const fitView = () => graphRef.current?.fitView();
   const clearSelection = (historyMode: HistoryMode = 'push') => {
     selectedIdRef.current = '';
     setSelectedId('');
@@ -1021,7 +1096,8 @@ export function ModelCatalog() {
           )}
           {searchFocused && query.trim() && searchResults.length === 0 && (
             <div className="search-results">
-              <p className="search-empty">No matches for “{query.trim()}”</p>
+              <p className="search-empty">No matches for “{query.trim()}” in {activeModel.name}</p>
+              {searchElsewhere}
             </div>
           )}
           {searchFocused && query && searchResults.length > 0 && (
@@ -1093,6 +1169,7 @@ export function ModelCatalog() {
                   </div>
                 ) : null;
               })}
+              {searchElsewhere}
             </div>
           )}
           {searchFocused && !query && recentSearches.length > 0 && (
@@ -1138,23 +1215,16 @@ export function ModelCatalog() {
           <FitToScreenIcon />
         </button>
         <button
-          title="Clear selection"
-          disabled={!selectedId}
-          onClick={() => clearSelection()}
-        >
-          <Focus size={16} />
-        </button>
-        <button
           title={motionReduced ? 'Enable motion' : 'Reduce motion'}
-          onClick={() => {
-            setMotionReduced(!motionReduced);
-            setToast(motionReduced ? 'Motion enabled' : 'Motion reduced');
-          }}
+          aria-label="Reduce motion"
+          aria-pressed={motionReduced}
+          onClick={() => setMotionReduced(!motionReduced)}
         >
-          <Sparkles size={16} />
+          <Orbit size={16} />
         </button>
         <button
           title="Graph help"
+          aria-label="Graph help"
           aria-expanded={infoOpen}
           onClick={() => setInfoOpen((value) => !value)}
         >
@@ -1164,11 +1234,12 @@ export function ModelCatalog() {
       {infoOpen && (
         <div className="graph-info">
           <strong>Explore the model</strong>
-          <span>Drag to rotate · Scroll to zoom</span>
-          <span>Hover to reveal relationships</span>
-          <span>Larger, darker spheres have more relationships</span>
-          <span>Click a table to inspect details</span>
-          <small>Press Ctrl K to search</small>
+          <span>Drag to rotate · Scroll or Ctrl +/− to zoom</span>
+          <span>Hover a sphere to see its relationships; larger, darker spheres have more</span>
+          <span>Click a table to inspect it · Esc closes it</span>
+          <span>Back and Forward step through what you opened</span>
+          <span>Measure lineage (top) shows how measures build on each other</span>
+          <small>Ctrl K to search · results also count matches in other models</small>
         </div>
       )}
       {selectedTable && (
