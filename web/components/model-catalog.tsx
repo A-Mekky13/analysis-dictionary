@@ -1226,11 +1226,12 @@ export function ModelCatalog() {
       {infoOpen && (
         <div className="graph-info">
           <strong>Explore the model</strong>
-          <span>Drag to rotate · Scroll to zoom</span>
-          <span>Hover to reveal relationships</span>
-          <span>Larger, darker spheres have more relationships</span>
-          <span>Click a table to inspect details</span>
-          <small>Press Ctrl K to search</small>
+          <span>Drag to rotate · Scroll or Ctrl +/− to zoom</span>
+          <span>Hover a sphere to see its relationships; larger, darker spheres have more</span>
+          <span>Click a table to inspect it · Esc closes it</span>
+          <span>Back and Forward step through what you opened</span>
+          <span>Measure lineage (top) shows how measures build on each other</span>
+          <small>Ctrl K to search · results also count matches in other models</small>
         </div>
       )}
       {selectedTable && (
