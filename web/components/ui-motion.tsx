@@ -81,7 +81,7 @@ export function UiTooltips() {
         const rect = target.getBoundingClientRect();
         const above = rect.top > 64;
         target.setAttribute('aria-describedby', [describedBy, 'ui-tooltip'].filter(Boolean).join(' '));
-        setTip({ text, x: Math.max(144, Math.min(innerWidth - 144, rect.left + rect.width / 2)), y: above ? rect.top - 8 : rect.bottom + 8, above });
+        setTip({ text, x: rect.left + rect.width / 2, y: above ? rect.top - 8 : rect.bottom + 8, above });
       }, event.type === 'focusin' ? 0 : 350);
     };
     const leave = (event: Event) => {
@@ -112,5 +112,14 @@ export function UiTooltips() {
       window.removeEventListener('ui-tooltips:hide', hide);
     };
   }, []);
-  return tip ? <div id="ui-tooltip" role="tooltip" className="ui-tooltip" style={{ left: tip.x, top: tip.y, transform: `translate(-50%, ${tip.above ? '-100%' : '0'})` }}>{tip.text}</div> : null;
+  // Centre on the trigger, shifting only as far as this tooltip's own width needs to stay on screen.
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const element = tipRef.current;
+    if (!tip || !element) return;
+    const half = element.offsetWidth / 2;
+    const margin = 12;
+    element.style.left = `${Math.max(half + margin, Math.min(innerWidth - half - margin, tip.x))}px`;
+  }, [tip]);
+  return tip ? <div ref={tipRef} id="ui-tooltip" role="tooltip" className="ui-tooltip" style={{ left: tip.x, top: tip.y, transform: `translate(-50%, ${tip.above ? '-100%' : '0'})` }}>{tip.text}</div> : null;
 }
