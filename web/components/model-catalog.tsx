@@ -210,6 +210,15 @@ function FieldEmpty({ tab, filter, fields, showHidden, onShowHidden }: {
   );
 }
 
+const LAST_MODEL_KEY = 'analysis-dictionary:last-model';
+const readLastModel = () => {
+  try {
+    return localStorage.getItem(LAST_MODEL_KEY);
+  } catch {
+    return null;
+  }
+};
+
 type HistoryMode = 'push' | 'replace' | 'none';
 // Table, model and view changes push history entries, so the browser's Back button steps through them.
 const writeUrl = (url: URL, mode: HistoryMode) => {
@@ -379,7 +388,8 @@ export function ModelCatalog() {
         const options = await loadModelOptions(controller.signal);
         setLoadingPhase('Reading model graph');
         setLoadingProgress(42);
-        const requested = new URLSearchParams(location.search).get('model');
+        // A link's model wins; otherwise reopen the model used last on this browser.
+        const requested = new URLSearchParams(location.search).get('model') ?? readLastModel();
         const option =
           options.find((item) => item.id === requested) ?? options[0];
         if (!option)
@@ -597,6 +607,14 @@ export function ModelCatalog() {
     url.searchParams.set('table', tableId);
     writeUrl(url, historyMode);
   };
+  useEffect(() => {
+    if (!activeModelId || dataMode !== 'extracted') return;
+    try {
+      localStorage.setItem(LAST_MODEL_KEY, activeModelId);
+    } catch {
+      // Remembering the model is a convenience only.
+    }
+  }, [activeModelId, dataMode]);
   // Keep the Lineage view shareable. Waits for the initial load, which reads these parameters.
   const lineageMeasure = lineageTarget?.name ?? '';
   useEffect(() => {
