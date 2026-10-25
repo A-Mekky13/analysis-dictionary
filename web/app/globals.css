@@ -46,9 +46,8 @@ button {
   position: absolute;
   inset: 0 var(--panel-width) 0 0;
   overflow: hidden;
-  transition:
-    right 620ms cubic-bezier(0.22, 0.8, 0.3, 1),
-    bottom 620ms cubic-bezier(0.22, 0.8, 0.3, 1);
+  /* No size transition: the graph resizes once and glides to its new centre (premium-graph viewShift);
+     animating the size here resized its canvases on every frame and made the motion stutter. */
 }
 .graph-canvas canvas {
   outline: none;

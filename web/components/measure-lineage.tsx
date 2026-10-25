@@ -35,6 +35,7 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { DaxCode } from './dax-code';
 import { CopyFeedback, CodeLoading } from './ui-motion';
 import { FloatingDax } from './floating-dax';
+import { DaxReadingDialog } from './dax-reading-dialog';
 import './measure-lineage.css';
 import { useDiagramZoom } from '@/lib/use-diagram-zoom';
 import { FitToScreenIcon } from './fit-to-screen-icon';
@@ -151,6 +152,7 @@ export function MeasureLineage({
   }, [root, drawer]);
   const [copied, setCopied] = useState(false);
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1400); return () => clearTimeout(timer); }, [copied]);
+  const [readingView, setReadingView] = useState(false);
   const [size, setSize] = useState({ width: 1000, height: 600 });
   const [scale, setScale] = useState(1);
   const [history, setHistory] = useState<LineageNode[]>([]);
@@ -436,9 +438,17 @@ export function MeasureLineage({
     window.dispatchEvent(new Event('ui-tooltips:hide'));
     onClear();
   };
+  const copyDefinition = async () => {
+    if (!current || !dax) return;
+    const signal = copyController.current?.signal;
+    const ok = await copyToClipboard(current.name + ' :=\n' + dax);
+    if (signal?.aborted) return;
+    setCopied(ok);
+    setCopyError(ok ? '' : 'Copy failed. Select the formula to copy it manually.');
+  };
   // Escape closes whatever is open first; only with nothing open does it deselect.
   const onEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || readingView) return;
     if (drawer) return setDrawer(false);
     if (searchOpen) return setSearchOpen(false);
     if (document.querySelector('dialog[open]')) return;
@@ -539,7 +549,7 @@ export function MeasureLineage({
       }),
     );
   };
-  useDiagramZoom(active, factor => zoomTo(scale * factor));
+  useDiagramZoom(active && !readingView, factor => zoomTo(scale * factor));
   const fitScale = Math.max(0.15, Math.min(1, (size.width - 40) / frame.width, (size.height - 100) / frame.height));
   const toggleCanvasZoom = (clientX: number, clientY: number) => {
     const el = viewport.current;
@@ -1014,16 +1024,18 @@ export function MeasureLineage({
             <>
               <strong>{current.name}</strong>
               <button
+                title="Expand"
+                aria-label="Open expanded DAX reading view"
+                disabled={!dax}
+                onClick={() => setReadingView(true)}
+              >
+                <Maximize2 size={15} />
+              </button>
+              <button
                 title={copied ? 'Copied' : 'Copy measure definition'}
                 aria-label={copied ? 'Copied' : 'Copy measure definition'}
                 disabled={!dax}
-                onClick={async () => {
-                  const signal = copyController.current?.signal;
-                  const ok = await copyToClipboard(current.name + ' :=\n' + dax);
-                  if (signal?.aborted) return;
-                  setCopied(ok);
-                  setCopyError(ok ? '' : 'Copy failed. Select the formula to copy it manually.');
-                }}
+                onClick={() => void copyDefinition()}
               >
                 <CopyFeedback copied={copied} size={15} />
               </button>
@@ -1044,6 +1056,16 @@ export function MeasureLineage({
             {dax ? <DaxCode code={dax} /> : daxError ? '' : <CodeLoading />}
           </pre>
         </FloatingDax>
+      )}
+      {current && readingView && (
+        <DaxReadingDialog
+          label="Measure expression"
+          title={current.name}
+          expression={dax}
+          copied={copied}
+          onCopy={() => void copyDefinition()}
+          onClose={() => setReadingView(false)}
+        />
       )}
     </section>
   );

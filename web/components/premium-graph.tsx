@@ -80,6 +80,8 @@ type Runtime = {
   pendingFullFit: boolean;
   clearFitFrame: number;
   lastSelectedId: string;
+  /** Glides the picture from its old centre to the new one after a one-step canvas resize. */
+  viewShift?: { x: number; y: number; started: number; duration: number };
   cameraTween?: {
     from: THREE.Vector3;
     fromTarget: THREE.Vector3;
@@ -586,6 +588,14 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       };
       runtimeRef.current = runtime;
 
+      const viewShiftAt = (time: number) => {
+        const shift = runtime.viewShift;
+        if (!shift) return { x: 0, y: 0, done: true };
+        const t = Math.min(1, Math.max(0, (time - shift.started) / shift.duration));
+        // Ease out, like the panel's own motion.
+        const remaining = (1 - t) ** 3;
+        return { x: shift.x * remaining, y: shift.y * remaining, done: t >= 1 };
+      };
       const applyResize = () => {
         const next = pendingResize;
         pendingResize = undefined;
@@ -596,9 +606,24 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           (!next || (next.width === width && next.height === height))
         )
           return;
+        const previous = { width, height, applied: hasAppliedResize };
         width = next?.width ?? width;
         height = next?.height ?? height;
         hasAppliedResize = true;
+        // The canvas is anchored top-left, so a panel opening or closing moves its centre in one step. Keep the
+        // picture where it was and glide it to the new centre, instead of resizing on every frame of a transition.
+        const shiftX = (width - previous.width) / 2;
+        const shiftY = (height - previous.height) / 2;
+        if (
+          previous.applied &&
+          !pendingWindowRefit &&
+          !propsRef.current.motionReduced &&
+          Math.max(Math.abs(shiftX), Math.abs(shiftY)) >= 60
+        ) {
+          const now = performance.now();
+          const current = viewShiftAt(now);
+          runtime.viewShift = { x: current.x + shiftX, y: current.y + shiftY, started: now, duration: 620 };
+        }
         if (pixelRatio !== renderedPixelRatio) labelCache.clear();
         renderedPixelRatio = pixelRatio;
         renderer.setPixelRatio(pixelRatio);
@@ -613,7 +638,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       };
       const resize = () => {
         pendingResize = { width: host.clientWidth, height: host.clientHeight };
-        requestFrame();
+        if (disposed || document.hidden) return;
+        // Draw at the new size now: ResizeObserver runs before the browser paints, so waiting for the next frame
+        // would show one frame of the old picture stretched to the new size (very visible when a panel toggles).
+        cancelAnimationFrame(runtime.animation);
+        renderFrame(performance.now());
       };
       const observer = new ResizeObserver(resize);
       const handleWindowResize = () => {
@@ -1057,6 +1086,14 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         if (!current.selectedId && runtime.focusMix === 0) {
           runtime.blurMaskId = '';
           blurNodes.count = 0;
+        }
+        if (runtime.viewShift) {
+          const shift = viewShiftAt(time);
+          if (shift.done) {
+            runtime.viewShift = undefined;
+            camera.clearViewOffset();
+          } else camera.setViewOffset(width, height, shift.x, shift.y, width, height);
+          projectionDirty = labelsDirty = true;
         }
         if (runtime.cameraTween) {
           projectionDirty = labelsDirty = true;
@@ -1519,6 +1556,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         if (
           cameraChanged ||
           runtime.cameraTween ||
+          runtime.viewShift ||
           (!runtime.spinPointer && runtime.angularVelocity.lengthSq() > 0) ||
           runtime.hoverMix !== runtime.hoverTarget ||
           runtime.focusMix !== runtime.focusTarget ||
@@ -1537,7 +1575,8 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         }
       };
       document.addEventListener('visibilitychange', visibilityChange);
-      resize();
+      // Size only; the first frame is drawn below, after the initial fit.
+      pendingResize = { width: host.clientWidth, height: host.clientHeight };
       observer.observe(host);
       fitView();
       requestFrame();

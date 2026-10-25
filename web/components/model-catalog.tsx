@@ -55,6 +55,7 @@ import { countSearchTypes, filterSearchType, rankSearch, searchSuggestions, type
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatDate } from '@/lib/date-format';
 import { DaxCode } from '@/components/dax-code';
+import { DaxReadingDialog } from '@/components/dax-reading-dialog';
 import { Highlight } from '@/components/highlight';
 import { ModelPicker } from '@/components/model-picker';
 import { MeasureLineage } from '@/components/measure-lineage';
@@ -233,7 +234,6 @@ export function ModelCatalog() {
   const pendingRevealRef = useRef<
     { tableId: string; type: 'column' | 'measure'; name: string } | undefined
   >(undefined);
-  const daxDialogRef = useRef<HTMLDialogElement | null>(null);
   const daxBlockRef = useRef<HTMLDivElement | null>(null);
   const loadStartedRef = useRef(0);
   const daxEpoch = useRef(0);
@@ -363,23 +363,6 @@ export function ModelCatalog() {
     return () => clearInterval(timer);
   }, [loading]);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        if (expandedDaxDialog || lineageView) return;
-        searchInputRef.current?.focus();
-      }
-      if (event.key === 'Escape') {
-        if (expandedDaxDialog || lineageView) return;
-        setQuery('');
-        setSearchType('all');
-        searchInputRef.current?.blur();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [expandedDaxDialog, lineageView]);
-  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 2200);
     return () => clearTimeout(timer);
@@ -411,12 +394,12 @@ export function ModelCatalog() {
         const requestedTable = new URLSearchParams(location.search).get(
           'table',
         );
-        setSelectedId(
-          requestedTable &&
-            graph.tables.some((table) => table.id === requestedTable)
+        const initialTable =
+          requestedTable && graph.tables.some((table) => table.id === requestedTable)
             ? requestedTable
-            : '',
-        );
+            : '';
+        selectedIdRef.current = initialTable;
+        setSelectedId(initialTable);
         if (graph.tables.find((table) => table.id === requestedTable)?.hidden)
           setShowHidden(true);
         const link = readLineageLink(location.search);
@@ -507,30 +490,6 @@ export function ModelCatalog() {
       controller.abort();
     };
   }, [activeModel]);
-
-  useEffect(() => {
-    if (!expandedDaxDialog) return;
-    const dialog = daxDialogRef.current;
-    if (!dialog) return;
-    const closeDialog = () => setExpandedDaxDialog(false);
-    const cancelDialog = (event: Event) => {
-      event.preventDefault();
-      dialog.close();
-    };
-    const closeOnBackdrop = (event: MouseEvent) => {
-      if (event.target === dialog) dialog.close();
-    };
-    dialog.addEventListener('close', closeDialog);
-    dialog.addEventListener('cancel', cancelDialog);
-    dialog.addEventListener('click', closeOnBackdrop);
-    if (!dialog.open) dialog.showModal();
-    return () => {
-      dialog.removeEventListener('close', closeDialog);
-      dialog.removeEventListener('cancel', cancelDialog);
-      dialog.removeEventListener('click', closeOnBackdrop);
-      if (dialog.open) dialog.close();
-    };
-  }, [expandedDaxDialog]);
 
   const sampleSearch = useMemo(
     () =>
@@ -938,6 +897,28 @@ export function ModelCatalog() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+  const onPageKey = useEffectEvent((event: KeyboardEvent) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (expandedDaxDialog || lineageView) return;
+      searchInputRef.current?.focus();
+    }
+    if (event.key !== 'Escape' || event.defaultPrevented || expandedDaxDialog || lineageView) return;
+    // Escape leaves the search first; outside any text box it closes the table panel, like deselecting in Lineage.
+    if (query || event.target === searchInputRef.current) {
+      setQuery('');
+      setSearchType('all');
+      searchInputRef.current?.blur();
+      return;
+    }
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    if (selectedId) clearSelection();
+  });
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => onPageKey(event);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <main
@@ -1185,6 +1166,7 @@ export function ModelCatalog() {
           <strong>Explore the model</strong>
           <span>Drag to rotate · Scroll to zoom</span>
           <span>Hover to reveal relationships</span>
+          <span>Larger, darker spheres have more relationships</span>
           <span>Click a table to inspect details</span>
           <small>Press Ctrl K to search</small>
         </div>
@@ -1547,41 +1529,14 @@ export function ModelCatalog() {
         </div>
       )}
       {expandedDaxDialog && dialogTitle && (
-        <div className="dax-dialog-backdrop" role="presentation">
-          <dialog
-            ref={daxDialogRef}
-            className="dax-dialog"
-            aria-modal="true"
-            aria-labelledby="expanded-dax-title"
-          >
-            <header>
-              <div>
-                <span>
-                  {expandedDaxType === 'calculated'
-                    ? 'Calculated table expression'
-                    : 'Measure expression'}
-                </span>
-                <h2 id="expanded-dax-title">
-                  {dialogTitle}
-                </h2>
-              </div>
-              <div>
-                <button onClick={() => void copyExpandedDax()} aria-label="Copy expression">
-                  <CopyFeedback copied={copiedLabel === (expandedDaxType === 'calculated' ? 'DAX expression' : 'Measure')} /> Copy expression
-                </button>
-                <button
-                  onClick={() => daxDialogRef.current?.close()}
-                  aria-label="Close expanded DAX reading view"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </header>
-            <pre className="dax-expanded-view">
-              {dialogExpression ? <DaxCode code={dialogExpression} /> : <CodeLoading />}
-            </pre>
-          </dialog>
-        </div>
+        <DaxReadingDialog
+          label={expandedDaxType === 'calculated' ? 'Calculated table expression' : 'Measure expression'}
+          title={dialogTitle}
+          expression={dialogExpression}
+          copied={copiedLabel === (expandedDaxType === 'calculated' ? 'DAX expression' : 'Measure')}
+          onCopy={() => void copyExpandedDax()}
+          onClose={() => setExpandedDaxDialog(false)}
+        />
       )}
       {toast && (
         <output className="toast">
