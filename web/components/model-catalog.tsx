@@ -659,6 +659,15 @@ export function ModelCatalog() {
       // Remembering the model is a convenience only.
     }
   }, [activeModelId, dataMode]);
+  // Name the browser tab after what's open, so tabs and Back/Forward history are told apart.
+  const titleSubject = lineageView
+    ? [lineageTarget?.name, 'Lineage'].filter(Boolean).join(' · ')
+    : selectedTable?.name ?? '';
+  useEffect(() => {
+    if (loading) return;
+    const parts = [titleSubject, activeModel.name].filter(Boolean);
+    document.title = parts.length ? `${parts.join(' · ')} — Analysis Dictionary` : 'Analysis Dictionary';
+  }, [loading, titleSubject, activeModel.name]);
   // Keep the Lineage view shareable. Waits for the initial load, which reads these parameters.
   const lineageMeasure = lineageTarget?.name ?? '';
   useEffect(() => {
