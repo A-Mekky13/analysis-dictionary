@@ -72,6 +72,8 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         var lineage = Timed($"{database.Name}: measure lineage", () => DaxMeasureLineage.Build(tables));
         if (lineage.Status != "complete")
             Console.Error.WriteLine($"Warning: {database.Name}: measure lineage {lineage.Status}; {lineage.UnresolvedCount} unresolved references. {lineage.Warning}");
+        if (lineage.UnresolvedColumnCount > 0)
+            Console.Error.WriteLine($"Note: {database.Name}: {lineage.UnresolvedColumnCount} column references could not be tied to one table and were left out of column usage.");
         return new ModelSnapshot(1, StableId(database.ID, database.Name), database.Name, capturedAt, tables, relationships, lineage);
     }
 
