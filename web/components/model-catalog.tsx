@@ -1302,7 +1302,8 @@ export function ModelCatalog() {
           <span>Hover a sphere to see its relationships; larger, darker spheres have more</span>
           <span>Click a table to inspect it · Esc closes it</span>
           <span>Back and Forward step through what you opened</span>
-          <span>Measure lineage (top) shows how measures build on each other</span>
+          <span>Measure lineage (top) shows how measures build on each other and which columns they read</span>
+          <span>A column&rsquo;s &ldquo;used by&rdquo; count opens the measures that read it</span>
           <small>Ctrl K to search · results also count matches in other models</small>
         </div>
       )}
