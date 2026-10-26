@@ -15,8 +15,14 @@ internal static class DaxMeasureLineage
         var byMeasure = tables.SelectMany(t => t.Measures.Select(m => (Table: t, Measure: m)))
             .GroupBy(x => x.Measure.Name, comparer).ToDictionary(g => g.Key, g => g.ToArray(), comparer);
         var columnNames = tables.SelectMany(t => t.Columns).Select(c => c.Name).ToHashSet(comparer);
+        var tablesByColumn = tables.SelectMany(t => t.Columns.Select(c => (Table: t, Column: c)))
+            .GroupBy(x => x.Column.Name, comparer).ToDictionary(g => g.Key, g => g.ToArray(), comparer);
         var dependencies = new List<LineageDiscoverer.RawDependency>();
         var unresolved = 0;
+        // Columns that measures read: column -> measure edges, alongside the measure-to-measure lineage.
+        var columnNodes = new Dictionary<string, MeasureLineageNode>(StringComparer.Ordinal);
+        var columnEdges = new HashSet<(string Source, string Target)>();
+        var unresolvedColumns = 0;
         foreach (var table in tables)
         foreach (var measure in table.Measures)
         {
@@ -25,6 +31,16 @@ internal static class DaxMeasureLineage
             if (!valid) { unresolved++; diagnostic?.Invoke($"{table.Name}[{measure.Name}]: malformed token"); continue; }
             // Virtual columns can shadow real measures. Do not guess in that case.
             var aliases = tokens.Where(t => t.Kind == 's').Select(t => t.Text).ToHashSet(comparer);
+            // Tables this formula names, used to place an unqualified [Column] when its name exists in several tables.
+            var namedTables = tokens.Where(t => t.Kind is 'i' or 'q' && byTable.ContainsKey(t.Text))
+                .Select(t => byTable[t.Text]).Distinct().ToArray();
+            var measureNode = LineageDiscoverer.NodeId(table.Id, measure.Id);
+            void ReadsColumn(TableSnapshot columnTable, ColumnSnapshot column)
+            {
+                var id = LineageDiscoverer.NodeId(columnTable.Id, column.Id);
+                columnNodes.TryAdd(id, new MeasureLineageNode(id, column.Name, columnTable.Id, columnTable.Name, column.Hidden || columnTable.Hidden, "column"));
+                columnEdges.Add((id, measureNode));
+            }
             for (var i = 0; i < tokens.Count; i++)
             {
                 var token = tokens[i];
@@ -35,7 +51,8 @@ internal static class DaxMeasureLineage
                 if (qualifier is not null)
                 {
                     if (!byTable.TryGetValue(qualifier, out targetTable)) { unresolved++; continue; }
-                    if (targetTable.Columns.Any(c => comparer.Equals(c.Name, token.Text))) continue;
+                    var qualifiedColumn = targetTable.Columns.FirstOrDefault(c => comparer.Equals(c.Name, token.Text));
+                    if (qualifiedColumn is not null) { ReadsColumn(targetTable, qualifiedColumn); continue; }
                     target = targetTable.Measures.FirstOrDefault(m => comparer.Equals(m.Name, token.Text));
                     if (target is null) { unresolved++; continue; }
                 }
@@ -43,7 +60,14 @@ internal static class DaxMeasureLineage
                 {
                     if (!byMeasure.TryGetValue(token.Text, out var candidates))
                     {
-                        if (!columnNames.Contains(token.Text) && !aliases.Contains(token.Text)) unresolved++;
+                        if (aliases.Contains(token.Text)) continue;
+                        if (!tablesByColumn.TryGetValue(token.Text, out var owners)) { unresolved++; continue; }
+                        // Unique name, else the measure's own table (where DAX looks first), else the one table among those this formula names.
+                        var home = owners.FirstOrDefault(owner => owner.Table == table);
+                        var named = owners.Where(owner => namedTables.Contains(owner.Table)).ToArray();
+                        var owner = owners.Length == 1 ? owners[0] : home.Column is not null ? home : named.Length == 1 ? named[0] : default;
+                        if (owner.Column is null) { unresolvedColumns++; continue; }
+                        ReadsColumn(owner.Table, owner.Column);
                         continue;
                     }
                     if (candidates.Length != 1 || columnNames.Contains(token.Text) || aliases.Contains(token.Text))
@@ -58,7 +82,11 @@ internal static class DaxMeasureLineage
         var result = LineageDiscoverer.Resolve(dependencies, tables);
         return result with {
             Status = unresolved == 0 ? "complete" : "partial",
+            Nodes = [.. result.Nodes, .. columnNodes.Values.OrderBy(node => node.Id, StringComparer.Ordinal)],
+            Edges = [.. result.Edges, .. columnEdges.OrderBy(edge => edge.Source, StringComparer.Ordinal).ThenBy(edge => edge.Target, StringComparer.Ordinal)
+                .Select(edge => new MeasureLineageEdge(edge.Source, edge.Target))],
             UnresolvedCount = unresolved,
+            UnresolvedColumnCount = unresolvedColumns,
             Warning = unresolved == 0 ? null : "Some DAX references are ambiguous or unsupported and were omitted. Lineage may be incomplete."
         };
     }

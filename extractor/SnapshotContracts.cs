@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AnalysisDictionary.Extractor;
 
 internal sealed record ModelSnapshot(int SchemaVersion, string Id, string Name, DateTimeOffset CapturedAt, IReadOnlyList<TableSnapshot> Tables, IReadOnlyList<RelationshipSnapshot> Relationships, MeasureLineageSnapshot? Lineage = null);
@@ -7,9 +9,11 @@ internal sealed record MeasureSnapshot(string Id, string Name, string Expression
 internal sealed record PartitionSnapshot(string Id, string Name, long? RowCount, DateTimeOffset? ProcessedAt, SourceSnapshot? Source);
 internal sealed record SourceSnapshot(string? ObjectName, string? Kind);
 internal sealed record RelationshipSnapshot(string Id, string SourceTableId, string TargetTableId);
-internal sealed record MeasureLineageNode(string Id, string Name, string TableId, string TableName, bool Hidden);
+// Kind is "column" for columns that measures read; measure nodes leave it out.
+internal sealed record MeasureLineageNode(string Id, string Name, string TableId, string TableName, bool Hidden,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null);
 internal sealed record MeasureLineageEdge(string Source, string Target);
-internal sealed record MeasureLineageSnapshot(string Status, IReadOnlyList<MeasureLineageNode> Nodes, IReadOnlyList<MeasureLineageEdge> Edges, int UnresolvedCount = 0, string? Warning = null);
+internal sealed record MeasureLineageSnapshot(string Status, IReadOnlyList<MeasureLineageNode> Nodes, IReadOnlyList<MeasureLineageEdge> Edges, int UnresolvedCount = 0, string? Warning = null, int UnresolvedColumnCount = 0);
 internal sealed record MeasureLineageFile(int SchemaVersion, string Id, string Status, IReadOnlyList<MeasureLineageNode> Nodes, IReadOnlyList<MeasureLineageEdge> Edges, int UnresolvedCount, string? Warning);
 internal sealed record ModelManifest(int SchemaVersion, DateTimeOffset CapturedAt, IReadOnlyList<ModelManifestItem> Models);
 internal sealed record ModelManifestItem(string Id, string Name, string GraphPath, string SearchPath, int TableCount, int RelationshipCount);

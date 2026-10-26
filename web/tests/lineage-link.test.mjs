@@ -20,3 +20,12 @@ test('clearing a lineage link removes only lineage parameters; an empty selectio
   assert.equal(writeLineageLink(url, null).search, '?model=m');
   assert.equal(writeLineageLink(url, { measure: '', up: 2, down: 2 }).search, '?model=m&view=lineage');
 });
+test('column links name the table, survive brackets in the column name and replace a measure', () => {
+  const url = new URL('http://localhost/?model=m&view=lineage&measure=Old');
+  writeLineageLink(url, { measure: '', column: { table: 'Fact Billing', name: 'Revenue [EGP]' }, up: 1, down: 2 });
+  assert.equal(url.searchParams.get('measure'), null);
+  assert.equal(url.searchParams.get('column'), 'Fact Billing[Revenue [EGP]]');
+  assert.deepEqual(readLineageLink(url.search), { measure: '', column: { table: 'Fact Billing', name: 'Revenue [EGP]' }, up: 1, down: 2 });
+  assert.deepEqual(readLineageLink('?view=lineage&column=NoBrackets'), { measure: '', up: 1, down: 1 });
+  assert.equal(writeLineageLink(url, null).search, '?model=m');
+});

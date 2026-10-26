@@ -4,7 +4,8 @@ export type Measure = { id: string; name: string; hidden?: boolean; daxPath?: st
 export type Partition = { name: string; rowCount: number | null; processedAt: string | null };
 export type ModelTable = { id: string; name: string; kind: TableKind; hidden?: boolean; x?: number; y?: number; z?: number; detailPath?: string; rowCount?: number | null; processedAt?: string | null; sourceObject?: string | null; sourceKind?: string | null; columns?: Column[]; measures?: Measure[]; partitions?: Partition[] };
 export type ModelLink = { source: string; target: string };
-export type LineageNode = { id: string; name: string; tableId: string; tableName: string; hidden: boolean };
+/** `kind` is 'column' for columns that measures read; measures have no kind. */
+export type LineageNode = { id: string; name: string; tableId: string; tableName: string; hidden: boolean; kind?: 'column' };
 export type LineageEdge = { source: string; target: string };
 export type LineageSnapshot = { status: 'complete' | 'partial' | 'unavailable'; nodes: LineageNode[]; edges: LineageEdge[]; unresolvedCount: number; warning?: string | null };
 export type ModelSnapshot = { id: string; name: string; capturedAt: string; searchPath?: string; lineagePath?: string; tables: ModelTable[]; links: ModelLink[] };

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageCameraTarget, lineageDegrees, mostUsedMeasures, pushRecentMeasure, findLineageMeasure } from '../lib/measure-lineage.ts';
+import { lineageHoverTrace, searchLineageMeasures, lineageNeighborhood, lineageNodeId, visibleLineage, groupLineageLeaves, orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageCameraTarget, lineageDegrees, mostUsedMeasures, pushRecentMeasure, findLineageMeasure, findLineageColumn, describeLineageCount, isColumnNode } from '../lib/measure-lineage.ts';
 import { loadLineage } from '../lib/model-loader.ts';
 
 const fixture = (edges) => ({ status: 'complete', unresolvedCount: 0,
@@ -172,14 +172,14 @@ test('hover traces all ancestors and their edges, without traversing sibling bra
 test('depth summary reports available generations, overflow past the maximum and measure counts', () => {
   const data = fixture([['a','b'], ['b','c'], ['c','d'], ['d','e'], ['e','f'], ['f','g'], ['x','f']]);
   const view = lineageNeighborhood(data, 'e', 1, 1);
-  assert.deepEqual(view.depth.up, { available: 3, more: true, count: 1 });
-  assert.deepEqual(view.depth.down, { available: 2, more: false, count: 1 });
-  assert.deepEqual(lineageNeighborhood(data, 'e', 3, 3).depth.up, { available: 3, more: true, count: 3 });
+  assert.deepEqual(view.depth.up, { available: 3, more: true, count: 1, columns: 0 });
+  assert.deepEqual(view.depth.down, { available: 2, more: false, count: 1, columns: 0 });
+  assert.deepEqual(lineageNeighborhood(data, 'e', 3, 3).depth.up, { available: 3, more: true, count: 3, columns: 0 });
   assert.equal(lineageNeighborhood(data, 'e', 3, 3).depth.down.count, 2);
   const leaf = lineageNeighborhood(data, 'a', 2, 2);
-  assert.deepEqual(leaf.depth.up, { available: 0, more: false, count: 0 });
+  assert.deepEqual(leaf.depth.up, { available: 0, more: false, count: 0, columns: 0 });
   assert.equal(leaf.depth.down.available, 3);
-  assert.deepEqual(lineageNeighborhood(data, 'missing', 1, 1).depth.down, { available: 0, more: false, count: 0 });
+  assert.deepEqual(lineageNeighborhood(data, 'missing', 1, 1).depth.down, { available: 0, more: false, count: 0, columns: 0 });
 });
 test('depth summary does not count cycle members twice or bridge through upstream nodes', () => {
   const view = lineageNeighborhood(fixture([['a','b'], ['b','a'], ['b','c']]), 'b', 3, 3);
@@ -231,3 +231,48 @@ test('linked measure names match exactly first, then ignoring case and surroundi
   assert.equal(findLineageMeasure(nodes, 'Missing'), undefined);
   assert.equal(findLineageMeasure(nodes, '   '), undefined);
 });
+
+// Columns: the things measures read.
+const columnFixture = () => ({
+  status: 'complete', unresolvedCount: 0,
+  nodes: [
+    { id: 'total', name: 'Total', tableId: 'f', tableName: 'Fact', hidden: false },
+    { id: 'growth', name: 'Growth', tableId: 'f', tableName: 'Fact', hidden: false },
+    { id: 'amount', name: 'Amount', tableId: 'f', tableName: 'Fact', hidden: false, kind: 'column' },
+    { id: 'key-a', name: 'Key', tableId: 'a', tableName: 'Dim A', hidden: true, kind: 'column' },
+    { id: 'key-b', name: 'Key', tableId: 'b', tableName: 'Dim B', hidden: false, kind: 'column' },
+    { id: 'Key', name: 'Key', tableId: 'f', tableName: 'Fact', hidden: false },
+  ],
+  edges: [
+    { source: 'amount', target: 'total' }, { source: 'key-a', target: 'total' },
+    { source: 'total', target: 'growth' }, { source: 'key-b', target: 'growth' },
+  ],
+});
+test('a measure shows the columns it reads on its Uses side, counted separately', () => {
+  const view = lineageNeighborhood(columnFixture(), 'growth', 2, 1);
+  assert.deepEqual(view.nodes.filter(isColumnNode).map(node => node.id).sort(), ['amount', 'key-a', 'key-b']);
+  assert.deepEqual(view.depth.up, { available: 2, more: false, count: 4, columns: 3 });
+});
+test('a column shows every measure that reads it, directly and through other measures', () => {
+  const view = lineageNeighborhood(columnFixture(), 'amount', 3, 3);
+  assert.deepEqual(view.nodes.map(node => [node.id, node.level]), [['amount', 0], ['total', 1], ['growth', 2]]);
+  assert.deepEqual(view.depth.up, { available: 0, more: false, count: 0, columns: 0 });
+});
+test('columns are found by table and name, and never mistaken for a measure of the same name', () => {
+  const { nodes } = columnFixture();
+  assert.equal(findLineageColumn(nodes, 'dim b', 'key')?.id, 'key-b');
+  assert.equal(findLineageColumn(nodes, 'Dim C', 'Key'), undefined);
+  assert.equal(findLineageMeasure(nodes, 'Key')?.id, 'Key');
+  assert.equal(findLineageMeasure(nodes, 'Amount'), undefined);
+});
+test('starting suggestions stay measures, and counts describe both kinds', () => {
+  assert.ok(mostUsedMeasures(columnFixture(), undefined, 10).every(node => !isColumnNode(node)));
+  assert.equal(describeLineageCount(3, 2), '3 measures · 2 columns');
+  assert.equal(describeLineageCount(0, 1), '1 column');
+  assert.equal(describeLineageCount(1, 0), '1 measure');
+});
+test('hidden columns stay out unless hidden objects are shown', () => {
+  const view = lineageNeighborhood(visibleLineage(columnFixture(), false), 'total', 1, 1);
+  assert.ok(!view.nodes.some(node => node.id === 'key-a'));
+});
+

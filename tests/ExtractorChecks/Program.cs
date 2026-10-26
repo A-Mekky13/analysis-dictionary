@@ -24,10 +24,33 @@ try
     var columns = Table("Data", []) with { Columns = [new("v", "Base", "Int64", false)] };
     Check(DaxMeasureLineage.Build([.. lineageTables, columns]) is { Status: "partial", Edges.Count: 0 }, "Row-context column collisions must not invent measure edges");
     var qualified = lineageTables[1] with { Measures = [new("m", "Total", "A[Base] + SUM(Data[Base])", false)] };
-    Check(DaxMeasureLineage.Build([lineageTables[0], qualified, columns]) is { Status: "complete", Edges.Count: 1 }, "Qualified measures and columns must resolve independently");
+    var qualifiedLineage = DaxMeasureLineage.Build([lineageTables[0], qualified, columns]);
+    Check(qualifiedLineage.Status == "complete" && MeasureEdges(qualifiedLineage).Count() == 1 && ColumnEdges(qualifiedLineage).Single() == new MeasureLineageEdge(LineageDiscoverer.NodeId("Data", "v"), LineageDiscoverer.NodeId("B", "m")), "Qualified measures and columns must resolve independently");
     var virtualColumn = lineageTables[1] with { Measures = [new("m", "Total", "SUMX(ADDCOLUMNS(A, \"Base\", 1), [Base])", false)] };
     Check(DaxMeasureLineage.Build([lineageTables[0], virtualColumn]) is { Status: "partial", Edges.Count: 0 }, "Virtual column aliases must not create false measure dependencies");
     Console.WriteLine("PASS: local DAX references, direction, escapes, comments, strings, qualification, malformed input and ambiguity");
+
+    // Column usage: which columns each measure reads.
+    var sales = Table("Sales", [
+        new("total", "Total", "SUM(Sales[Amount]) + SUMX(Sales, [Price] * [Qty])", false),
+        new("home", "Home", "DISTINCTCOUNT([Key])", false),
+        new("alias", "Alias", "SUMX(ADDCOLUMNS(Sales, \"Virtual\", 1), [Virtual])", false),
+    ]) with { Columns = [new("amount", "Amount", "Double", false), new("price", "Price", "Double", true), new("qty", "Qty", "Int64", false), new("key", "Key", "Int64", false)] };
+    var stock = Table("Stock", []) with { Columns = [new("qty", "Qty", "Int64", false), new("key", "Key", "Int64", false)] };
+    var report = Table("Report", [new("both", "Both", "SUMX(Sales, [Key]) + COUNTROWS(Stock)", false)]);
+    var usage = DaxMeasureLineage.Build([sales, stock, report]);
+    string ColumnNode(string table, string column) => LineageDiscoverer.NodeId(table, column);
+    var totalReads = usage.Edges.Where(edge => edge.Target == LineageDiscoverer.NodeId("Sales", "total")).Select(edge => edge.Source).Order().ToArray();
+    Check(totalReads.SequenceEqual(new[] { ColumnNode("Sales", "amount"), ColumnNode("Sales", "price"), ColumnNode("Sales", "qty") }.Order()), "Qualified, unique and formula-scoped column references must resolve to their table");
+    Check(usage.Edges.Single(edge => edge.Target == LineageDiscoverer.NodeId("Sales", "home")).Source == ColumnNode("Sales", "key"), "An unqualified column in several tables must resolve to the measure's own table when it has one");
+    Check(!usage.Edges.Any(edge => edge.Target == LineageDiscoverer.NodeId("Report", "both")) && usage.UnresolvedColumnCount == 1, "A column name in several tables the formula names must be left out and counted");
+    Check(!usage.Edges.Any(edge => edge.Target == LineageDiscoverer.NodeId("Sales", "alias")), "Virtual column aliases must not create column usage");
+    Check(usage.Status == "complete", "Column ambiguity must not mark measure lineage incomplete");
+    var priceNode = usage.Nodes.Single(node => node.Id == ColumnNode("Sales", "price"));
+    Check(priceNode is { Kind: "column", Hidden: true, TableName: "Sales", Name: "Price" } && !usage.Nodes.Any(node => node.Id == ColumnNode("Stock", "qty")), "Only read columns become column nodes, keeping their hidden flag");
+    var webJson = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+    Check(!JsonSerializer.Serialize(usage.Nodes.First(node => node.Kind is null), webJson).Contains("kind") && JsonSerializer.Serialize(priceNode, webJson).Contains("\"kind\":\"column\""), "Measure nodes must not carry a kind; column nodes must");
+    Console.WriteLine("PASS: column usage resolution, ambiguity, aliases, hidden columns and node kinds");
     var xml = System.Xml.Linq.XDocument.Parse("""
         <root xmlns="urn:schemas-microsoft-com:xml-analysis:rowset">
           <row><DATABASE_NAME>Model</DATABASE_NAME><TABLE>B</TABLE><OBJECT>Total</OBJECT><OBJECT_TYPE>MEASURE</OBJECT_TYPE><REFERENCED_TABLE>A</REFERENCED_TABLE><REFERENCED_OBJECT>Base</REFERENCED_OBJECT><REFERENCED_OBJECT_TYPE>MEASURE</REFERENCED_OBJECT_TYPE></row>
@@ -219,6 +242,10 @@ try
 finally { if (Directory.Exists(output)) Directory.Delete(output, true); }
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+static IEnumerable<MeasureLineageEdge> MeasureEdges(MeasureLineageSnapshot lineage) =>
+    lineage.Edges.Where(edge => lineage.Nodes.Single(node => node.Id == edge.Source).Kind is null);
+static IEnumerable<MeasureLineageEdge> ColumnEdges(MeasureLineageSnapshot lineage) =>
+    lineage.Edges.Where(edge => lineage.Nodes.Single(node => node.Id == edge.Source).Kind == "column");
 
 // Stands in for the Analysis Services client's ConnectionException, which retries match by type name.
 internal sealed class ConnectionException() : Exception("connect failed");

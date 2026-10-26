@@ -34,12 +34,14 @@ import {
   loadDax,
   loadCalculatedExpression,
   loadGraph,
+  loadLineage,
   loadModelOptions,
   loadSearch,
   loadTableDetail,
   type ModelOption,
 } from '@/lib/model-loader';
 import type {
+  LineageSnapshot,
   ModelSnapshot,
   SearchEntry,
   TableDetail,
@@ -59,7 +61,7 @@ import { DaxReadingDialog } from '@/components/dax-reading-dialog';
 import { Highlight } from '@/components/highlight';
 import { ModelPicker } from '@/components/model-picker';
 import { MeasureLineage } from '@/components/measure-lineage';
-import { lineageNodeId } from '@/lib/measure-lineage';
+import { isColumnNode, lineageNodeId } from '@/lib/measure-lineage';
 import { readLineageLink, writeLineageLink } from '@/lib/lineage-link';
 import {
   clampVirtualScroll,
@@ -290,7 +292,8 @@ export function ModelCatalog() {
   const [showAllConnected, setShowAllConnected] = useState(false);
   const [expandedDaxDialog, setExpandedDaxDialog] = useState(false);
   const [lineageView, setLineageView] = useState(false);
-  const [lineageTarget, setLineageTarget] = useState<{ id: string; name: string; tableId?: string; hidden?: boolean } | null>(null);
+  // `columnTable` is set when the target is a column (named by table and column, as column names repeat).
+  const [lineageTarget, setLineageTarget] = useState<{ id: string; name: string; tableId?: string; hidden?: boolean; columnTable?: string } | null>(null);
   const [lineageDepth, setLineageDepth] = useState({ up: 1, down: 1 });
   const [expandedDaxType, setExpandedDaxType] = useState<
     'measure' | 'calculated'
@@ -415,7 +418,7 @@ export function ModelCatalog() {
         const link = readLineageLink(location.search);
         if (link) {
           // Links carry the measure name; Lineage resolves it to an ID once its data loads.
-          setLineageTarget({ id: '', name: link.measure });
+          setLineageTarget(link.column ? { id: '', name: link.column.name, columnTable: link.column.table } : { id: '', name: link.measure });
           setLineageDepth({ up: link.up, down: link.down });
           setLineageView(true);
         }
@@ -660,7 +663,7 @@ export function ModelCatalog() {
   }, [activeModelId, dataMode]);
   // Name the browser tab after what's open, so tabs and Back/Forward history are told apart.
   const titleSubject = lineageView
-    ? [lineageTarget?.name, 'Lineage'].filter(Boolean).join(' · ')
+    ? [lineageTarget?.columnTable ? `${lineageTarget.columnTable}[${lineageTarget.name}]` : lineageTarget?.name, 'Lineage'].filter(Boolean).join(' · ')
     : selectedTable?.name ?? '';
   useEffect(() => {
     if (loading) return;
@@ -669,15 +672,20 @@ export function ModelCatalog() {
   }, [loading, titleSubject, activeModel.name]);
   // Keep the Lineage view shareable. Waits for the initial load, which reads these parameters.
   const lineageMeasure = lineageTarget?.name ?? '';
+  const lineageColumnTable = lineageTarget?.columnTable;
   useEffect(() => {
     if (loading || !activeModelId) return;
     const url = writeLineageLink(new URL(location.href),
-      lineageView ? { measure: lineageMeasure, up: lineageDepth.up, down: lineageDepth.down } : null);
+      lineageView
+        ? lineageColumnTable
+          ? { measure: '', column: { table: lineageColumnTable, name: lineageMeasure }, up: lineageDepth.up, down: lineageDepth.down }
+          : { measure: lineageMeasure, up: lineageDepth.up, down: lineageDepth.down }
+        : null);
     // Measure IDs are only unique within a model, so a lineage link must name its model.
     if (lineageView) url.searchParams.set('model', activeModelId);
     // Switching between Tables and Lineage is a step Back can undo; changes within Lineage are not.
     writeUrl(url, (readLineageLink(location.search) !== null) !== lineageView ? 'push' : 'replace');
-  }, [loading, activeModelId, lineageView, lineageMeasure, lineageDepth]);
+  }, [loading, activeModelId, lineageView, lineageMeasure, lineageColumnTable, lineageDepth]);
   const selectModel = async (
     id: string,
     {
@@ -852,6 +860,60 @@ export function ModelCatalog() {
         ),
       )
     : [];
+  // Column usage comes from the lineage file: how many measures read each column directly.
+  const [usageLineage, setUsageLineage] = useState<{ path: string; data: LineageSnapshot } | null>(null);
+  const usagePath = activeModel.lineagePath;
+  const needsUsage = !!selectedDetail && !lineageView;
+  useEffect(() => {
+    if (!needsUsage || !usagePath || usageLineage?.path === usagePath) return;
+    const controller = new AbortController();
+    loadLineage(usagePath, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setUsageLineage({ path: usagePath, data });
+      })
+      .catch(() => {
+        // Usage counts are extra information; the columns list works without them.
+      });
+    return () => controller.abort();
+  }, [needsUsage, usagePath, usageLineage]);
+  const columnReaders = useMemo(() => {
+    if (!usageLineage || usageLineage.path !== usagePath) return undefined;
+    const columns = new Set(usageLineage.data.nodes.filter(isColumnNode).map((node) => node.id));
+    // A snapshot from before column usage was extracted has no column nodes: show no counts rather than zeros.
+    if (!columns.size) return undefined;
+    const readers = new Map<string, Set<string>>();
+    for (const edge of usageLineage.data.edges) {
+      if (!columns.has(edge.source)) continue;
+      if (!readers.has(edge.source)) readers.set(edge.source, new Set());
+      readers.get(edge.source)!.add(edge.target);
+    }
+    return new Map([...readers].map(([id, measures]) => [id, measures.size]));
+  }, [usageLineage, usagePath]);
+  const openColumnLineage = (column: TableDetail['columns'][number]) => {
+    if (!selectedDetail || !column.id) return;
+    setLineageTarget({
+      id: lineageNodeId(selectedDetail.id, column.id),
+      name: column.name,
+      tableId: selectedDetail.id,
+      hidden: !!(column.hidden || selectedTable?.hidden),
+      columnTable: selectedDetail.name,
+    });
+    setLineageView(true);
+  };
+  const columnUsage = (column: TableDetail['columns'][number]) => {
+    const readers = selectedDetail && column.id ? columnReaders?.get(lineageNodeId(selectedDetail.id, column.id)) : undefined;
+    if (!readers) return null;
+    return (
+      <button
+        type="button"
+        className="column-usage"
+        title="Show the measures that read this column in Lineage"
+        onClick={() => openColumnLineage(column)}
+      >
+        used by {readers}
+      </button>
+    );
+  };
   const fieldListResetKey = `${selectedId}:${panelTab}:${fieldFilter}:${showHidden}`;
   const setRevealedField = useCallback((node: HTMLElement | null) => {
     if (!node || !fieldRevealVersion) return;
@@ -956,7 +1018,9 @@ export function ModelCatalog() {
     const params = new URLSearchParams(location.search);
     const link = readLineageLink(location.search);
     setLineageView(!!link);
-    if (link && link.measure !== (lineageTarget?.name ?? '')) setLineageTarget({ id: '', name: link.measure });
+    const linkedName = link?.column?.name ?? link?.measure ?? '';
+    if (link && (linkedName !== (lineageTarget?.name ?? '') || link.column?.table !== lineageTarget?.columnTable))
+      setLineageTarget(link.column ? { id: '', name: link.column.name, columnTable: link.column.table } : { id: '', name: link.measure });
     const modelId = params.get('model') ?? activeModelId;
     const tableId = params.get('table') ?? '';
     if (modelId !== activeModelId) {
@@ -1003,7 +1067,7 @@ export function ModelCatalog() {
       <UiTooltips />
       <nav className="workspace-switch" aria-label="Workspace view">
         <SlidingIndicator value={String(lineageView)} />
-        <button aria-pressed={!lineageView} onClick={() => { if (!lineageView) return; setLineageView(false); if (lineageTarget?.tableId) selectTable(lineageTarget.tableId, 'measure', lineageTarget.name); }}>Tables</button>
+        <button aria-pressed={!lineageView} onClick={() => { if (!lineageView) return; setLineageView(false); if (lineageTarget?.tableId) selectTable(lineageTarget.tableId, lineageTarget.columnTable ? 'column' : 'measure', lineageTarget.name); }}>Tables</button>
         <button aria-pressed={lineageView} onClick={() => { setExpandedDaxDialog(false); setLineageTarget(current => current ?? { id: '', name: '' }); setLineageView(true); }}>Measure lineage</button>
       </nav>
       <div className="grain" aria-hidden="true" />
@@ -1238,7 +1302,8 @@ export function ModelCatalog() {
           <span>Hover a sphere to see its relationships; larger, darker spheres have more</span>
           <span>Click a table to inspect it · Esc closes it</span>
           <span>Back and Forward step through what you opened</span>
-          <span>Measure lineage (top) shows how measures build on each other</span>
+          <span>Measure lineage (top) shows how measures build on each other and which columns they read</span>
+          <span>A column&rsquo;s &ldquo;used by&rdquo; count opens the measures that read it</span>
           <small>Ctrl K to search · results also count matches in other models</small>
         </div>
       )}
@@ -1388,7 +1453,10 @@ export function ModelCatalog() {
                         >
                           <Columns3 size={14} />
                           <span>{column.name}</span>
-                          <small>{column.dataType}</small>
+                          <small>
+                            {columnUsage(column)}
+                            {column.dataType}
+                          </small>
                         </div>
                       )}
                     />
@@ -1576,6 +1644,7 @@ export function ModelCatalog() {
             path={activeModel.lineagePath}
             initialId={lineageTarget.id}
             initialName={lineageTarget.name}
+            initialColumnTable={lineageTarget.columnTable}
             initialUp={lineageDepth.up}
             initialDown={lineageDepth.down}
             tables={activeModel.tables}
@@ -1593,7 +1662,7 @@ export function ModelCatalog() {
                 onSelect={(id) => void selectModel(id)}
               />
             }
-            onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden })}
+            onSelect={node => setLineageTarget({ id: node.id, name: node.name, tableId: node.tableId, hidden: node.hidden, columnTable: isColumnNode(node) ? node.tableName : undefined })}
             onDepthChange={(up, down) => setLineageDepth({ up, down })}
             onNameUnresolved={() => setLineageTarget({ id: '', name: '' })}
             onClear={() => setLineageTarget({ id: '', name: '' })}

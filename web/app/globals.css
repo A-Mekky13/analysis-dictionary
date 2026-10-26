@@ -687,6 +687,20 @@ button {
     9px var(--font-geist-mono),
     monospace;
 }
+/* "used by N": how many measures read the column; opens it in Lineage. */
+.field-row small .column-usage {
+  margin-right: 10px;
+  padding: 2px 7px;
+  border: 1px solid #d8d7d0;
+  border-radius: 999px;
+  color: #55758f;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.field-row small .column-usage:hover {
+  border-color: #55758f;
+}
 .measure-row {
   cursor: pointer;
 }

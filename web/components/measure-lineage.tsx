@@ -24,6 +24,7 @@ import {
   groupLineageLeaves,
   orderLineagePeers, lineageEdgePath, lineagePeerIndents, lineageRouteSlots, isFocusedLineageEdge, lineageBypassPath,
   lineageCameraTarget, MAX_LINEAGE_DEPTH, lineageDegrees, mostUsedMeasures, pushRecentMeasure, findLineageMeasure,
+  findLineageColumn, isColumnNode, describeLineageCount,
 } from '@/lib/measure-lineage';
 import { Highlight } from './highlight';
 import type {
@@ -46,6 +47,8 @@ type Props = {
   modelId: string;
   initialId: string;
   initialName: string;
+  /** Set when the linked node is a column, which is identified by table and name. */
+  initialColumnTable?: string;
   initialUp?: number;
   initialDown?: number;
   motionReduced: boolean;
@@ -84,6 +87,7 @@ export function MeasureLineage({
   modelId,
   initialId,
   initialName,
+  initialColumnTable,
   initialUp = 1,
   initialDown = 1,
   motionReduced,
@@ -227,15 +231,17 @@ export function MeasureLineage({
     [data, showHidden],
   );
   const current = visibleData?.nodes.find((node) => node.id === root);
-  // Shared links name the measure (names are unique within a model); resolve it to its ID
-  // once lineage has loaded. Search all measures so a hidden one can still be linked.
+  // Shared links name the measure (names are unique within a model), or a column with its table; resolve
+  // it to its ID once lineage has loaded. Search all nodes so a hidden one can still be linked.
   useEffect(() => {
     if (!data || initialId || !initialName) return;
-    const node = findLineageMeasure(data.nodes, initialName);
+    const node = initialColumnTable
+      ? findLineageColumn(data.nodes, initialColumnTable, initialName)
+      : findLineageMeasure(data.nodes, initialName);
     if (!node) return onNameUnresolved?.();
     if (node.hidden && !showHidden) onShowHiddenChange(true);
     onSelect(node);
-  }, [data, initialId, initialName, showHidden, onNameUnresolved, onShowHiddenChange, onSelect]);
+  }, [data, initialId, initialName, initialColumnTable, showHidden, onNameUnresolved, onShowHiddenChange, onSelect]);
   const view = useMemo(
     () =>
       visibleData
@@ -388,7 +394,7 @@ export function MeasureLineage({
     return () => cancelAnimationFrame(raf);
   }, [target, motionReduced, showHidden, root, size, active]);
   useEffect(() => {
-    if (!drawer || !current) return;
+    if (!drawer || !current || isColumnNode(current)) return;
     const controller = new AbortController();
 
     (async () => {
@@ -496,16 +502,19 @@ export function MeasureLineage({
       .filter((node) => !shown.has(node.id))
       .slice(0, recent.length ? 6 : 9);
   }, [visibleData, degrees, recent]);
-  const describe = (id: string) => {
-    const degree = degrees.get(id);
+  const describe = (node: LineageNode) => {
+    const degree = degrees.get(node.id);
+    if (isColumnNode(node)) return degree?.usedBy ? `read by ${degree.usedBy}` : 'Not read by measures';
     if (!degree || (!degree.uses && !degree.usedBy)) return 'No lineage';
     return [degree.uses && `uses ${degree.uses}`, degree.usedBy && `used by ${degree.usedBy}`].filter(Boolean).join(' · ');
   };
+  /** Table line under a name; columns say so, since they look like measures otherwise. */
+  const nodeContext = (node: LineageNode) => (isColumnNode(node) ? 'Column · ' : '') + node.tableName;
   const suggestionButton = (node: LineageNode) => (
     <button key={node.id} type="button" onClick={() => focus(node)}>
       <strong>{node.name}</strong>
-      <small>{node.tableName}</small>
-      <span className="lineage-degree">{describe(node.id)}</span>
+      <small>{nodeContext(node)}</small>
+      <span className="lineage-degree">{describe(node)}</span>
     </button>
   );
   const positions = new Map(frame.nodes.map(node => [node.id, node]));
@@ -576,14 +585,14 @@ export function MeasureLineage({
     side: 'Uses' | 'Used by',
     value: number,
     update: (v: number) => void,
-    depth: { available: number; more: boolean; count: number },
+    depth: { available: number; more: boolean; count: number; columns: number },
   ) => {
     // The chosen depth is kept across measures, but only what exists is shown.
     const shown = Math.min(value, depth.available);
     const atMaximum = shown === MAX_LINEAGE_DEPTH && depth.more;
     const summary = !depth.available
       ? side === 'Uses' ? 'No dependencies' : 'Not used elsewhere'
-      : `${depth.count} ${depth.count === 1 ? 'measure' : 'measures'} · ${shown} ${shown === 1 ? 'level' : 'levels'}` +
+      : `${describeLineageCount(depth.count - depth.columns, depth.columns)} · ${shown} ${shown === 1 ? 'level' : 'levels'}` +
         (atMaximum ? ' (max)' : '');
     return (
       <div className={'lineage-depth' + (depth.available ? '' : ' is-empty')}>
@@ -652,8 +661,8 @@ export function MeasureLineage({
           )}
           <input
             ref={search}
-            aria-label="Search measures for lineage"
-            placeholder={current ? 'Find another measure…' : 'Find a measure…'}
+            aria-label="Search measures and columns for lineage"
+            placeholder={current ? 'Find another measure or column…' : 'Find a measure or column…'}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -684,11 +693,11 @@ export function MeasureLineage({
               {results.map((n) => (
                 <button key={n.id} onClick={() => focus(n)}>
                   <strong><Highlight text={n.name} query={query} /></strong>
-                  <small>{n.tableName}</small>
-                  <span className="lineage-degree">{describe(n.id)}</span>
+                  <small>{nodeContext(n)}</small>
+                  <span className="lineage-degree">{describe(n)}</span>
                 </button>
               ))}
-              {!results.length && <output className="lineage-search-empty">No measures found.</output>}
+              {!results.length && <output className="lineage-search-empty">No measures or columns found.</output>}
             </div>
           )}
         </div>
@@ -818,7 +827,7 @@ export function MeasureLineage({
           ) : !current ? (
             <div className="lineage-message lineage-start">
               <Code size={30} />
-              <h2>Choose a measure to explore</h2>
+              <h2>Choose a measure or column to explore</h2>
               <p>
                 {suggestions.length || recent.length
                   ? 'Search above, or start from one of these.'
@@ -949,7 +958,7 @@ export function MeasureLineage({
                                 }
                               >
                                 <span>{member.name}</span>
-                                <small>{member.tableName}</small>
+                                <small>{nodeContext(member)}</small>
                               </button>
                             ))}
                         </div>
@@ -971,7 +980,7 @@ export function MeasureLineage({
                       >
                         <button
                           className={
-                            'lineage-node ' + (n.id === root ? 'is-root' : '')
+                            'lineage-node ' + (n.id === root ? 'is-root' : '') + (isColumnNode(n) ? ' is-column' : '')
                           }
                           onClick={() => focus(n)}
                           onMouseEnter={() => setHover(n.id)}
@@ -979,16 +988,17 @@ export function MeasureLineage({
                           onFocus={() => setHover(n.id)}
                           onBlur={() => setHover('')}
                           aria-current={n.id === root ? 'true' : undefined}
-                          aria-label={'Explore ' + n.tableName + ': ' + n.name}
-                          title={n.tableName + ' · ' + n.name}
+                          aria-label={'Explore ' + nodeContext(n) + ': ' + n.name}
+                          title={nodeContext(n) + ' · ' + n.name}
                         >
+                          {isColumnNode(n) && <span className="lineage-node-tag" aria-hidden="true">column</span>}
                           <small>
                             {n.tableName}
                             {n.hidden ? ' · Hidden' : ''}
                           </small>
                           <strong>{n.name}</strong>
                         </button>
-                        {n.id === root && (
+                        {n.id === root && !isColumnNode(n) && (
                           <button
                             className="lineage-open-dax"
                             title="View DAX"
@@ -1010,12 +1020,12 @@ export function MeasureLineage({
           <div className="lineage-status">
             {view.omitted > 0
               ? view.omitted +
-                ' more measures outside this view. Explore a connected measure to continue.'
+                ' more outside this view. Explore a connected measure to continue.'
               : 'No connections found.'}
           </div>
         )}
       </div>
-      {current && (
+      {current && !isColumnNode(current) && (
         <FloatingDax
           open={drawer}
           motionReduced={motionReduced}
@@ -1057,7 +1067,7 @@ export function MeasureLineage({
           </pre>
         </FloatingDax>
       )}
-      {current && readingView && (
+      {current && !isColumnNode(current) && readingView && (
         <DaxReadingDialog
           label="Measure expression"
           title={current.name}
