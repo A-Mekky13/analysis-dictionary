@@ -1489,6 +1489,7 @@ export function ModelCatalog() {
                               : undefined
                           }
                           className={`measure-row ${expandedMeasureId === measure.id ? 'active' : ''} ${measure.name === pulseFieldName ? 'focused-field' : ''}`}
+                          aria-expanded={expandedMeasureId === measure.id}
                           onClick={() => {
                             if (selectedDetail) setLineageTarget({ id: lineageNodeId(selectedDetail.id, measure.id), name: measure.name, tableId: selectedDetail.id, hidden: !!(measure.hidden || selectedTable?.hidden) });
                             void openMeasure(measure);
