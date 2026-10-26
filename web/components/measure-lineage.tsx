@@ -8,7 +8,6 @@ import {
   EyeOff,
   FileCode2,
   Code,
-  Columns3,
   Maximize2,
   Minus,
   Plus,
@@ -989,12 +988,12 @@ export function MeasureLineage({
                           onFocus={() => setHover(n.id)}
                           onBlur={() => setHover('')}
                           aria-current={n.id === root ? 'true' : undefined}
-                          aria-label={'Explore ' + n.tableName + ': ' + n.name}
-                          title={n.tableName + ' · ' + n.name}
+                          aria-label={'Explore ' + nodeContext(n) + ': ' + n.name}
+                          title={nodeContext(n) + ' · ' + n.name}
                         >
+                          {isColumnNode(n) && <span className="lineage-node-tag" aria-hidden="true">column</span>}
                           <small>
-                            {isColumnNode(n) && <Columns3 size={11} aria-hidden="true" />}
-                            {nodeContext(n)}
+                            {n.tableName}
                             {n.hidden ? ' · Hidden' : ''}
                           </small>
                           <strong>{n.name}</strong>

@@ -174,14 +174,27 @@
 .lineage-node.is-root small {
   color: #c5c5b7;
 }
-/* Columns: what measures read. Dashed and plain so they read as source data, not calculations. */
-.lineage-node.is-column:not(.is-root) {
-  border-style: dashed;
-  background: #f1f1ec;
+/* Columns: what measures read. Square corners, like table cells, set them apart from calculations. */
+.lineage-node.is-column {
+  border-radius: 4px;
 }
-.lineage-node.is-column small svg {
-  margin-right: 4px;
-  vertical-align: -1px;
+.lineage-node.is-column small {
+  padding-right: 50px;
+}
+.lineage-node-tag {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: #5f6b75;
+  background: #e6eaed;
+}
+.lineage-node.is-root .lineage-node-tag {
+  color: #d9dee2;
+  background: #4a4a42;
 }
 .lineage-depth-controls {
   display: flex;
