@@ -24,6 +24,7 @@ internal static class SnapshotWriter
         try
         {
             var manifestItems = new List<ModelManifestItem>();
+            var previousFolders = PreviousModelFolders(fullOutput);
             foreach (var snapshot in snapshots)
             {
                 var modelFolder = SafeFileName(snapshot.Id);
@@ -69,7 +70,11 @@ internal static class SnapshotWriter
                         await WriteJsonAsync(Path.Combine(stageModel, "dax", daxFile), new DaxFile(2, table.Id, expressions));
                 }
 
-                await WriteJsonAsync(Path.Combine(stageModel, "graph.json"), new ModelGraphFile(2, snapshot.Id, snapshot.Name, snapshot.CapturedAt, graphTables, snapshot.Relationships, lineagePath));
+                var state = ModelChanges.Capture(snapshot);
+                var (previousLog, previousState) = ReadPreviousChanges(previousFolders.GetValueOrDefault(snapshot.Id), snapshot.Name);
+                await WriteJsonAsync(Path.Combine(stageModel, "state.json"), state);
+                await WriteJsonAsync(Path.Combine(stageModel, "changes.json"), ModelChanges.Update(previousLog, previousState, state, snapshot.CapturedAt));
+                await WriteJsonAsync(Path.Combine(stageModel, "graph.json"), new ModelGraphFile(2, snapshot.Id, snapshot.Name, snapshot.CapturedAt, graphTables, snapshot.Relationships, lineagePath, $"{prefix}/{modelFolder}/changes.json"));
                 if (snapshot.Lineage is not null)
                     await WriteJsonAsync(Path.Combine(stageModel, "lineage.json"), new MeasureLineageFile(2, snapshot.Id, snapshot.Lineage.Status, snapshot.Lineage.Nodes, snapshot.Lineage.Edges, snapshot.Lineage.UnresolvedCount, snapshot.Lineage.Warning));
                 await WriteJsonAsync(Path.Combine(stageModel, "search.json"), new SearchFile(2,
@@ -101,6 +106,50 @@ internal static class SnapshotWriter
             if (Directory.Exists(stage)) Directory.Delete(stage, true);
             if (File.Exists(temporaryManifest)) File.Delete(temporaryManifest);
         }
+    }
+
+    /// <summary>Model ID to model folder in the currently published generation, read before it is replaced.</summary>
+    internal static Dictionary<string, string> PreviousModelFolders(string outputDirectory)
+    {
+        var folders = new Dictionary<string, string>(StringComparer.Ordinal);
+        var manifestPath = Path.Combine(outputDirectory, "models.json");
+        if (!File.Exists(manifestPath)) return folders;
+        try
+        {
+            using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            foreach (var model in manifest.RootElement.GetProperty("models").EnumerateArray())
+            {
+                var id = model.GetProperty("id").GetString();
+                var parts = model.GetProperty("graphPath").GetString()?.Split('/');
+                // Only the known layout: snapshots/<generation>/models/<folder>/graph.json.
+                if (id is null || parts is not ["snapshots", var generation, "models", var folder, "graph.json"] || !Guid.TryParseExact(generation, "N", out _)
+                    || folder.Length != 64 || !folder.All(Uri.IsHexDigit)) continue;
+                folders[id] = Path.Combine(outputDirectory, "snapshots", generation, "models", folder);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            Console.Error.WriteLine("Warning: the previous snapshot list could not be read; change history starts again from this extraction.");
+        }
+        return folders;
+    }
+
+    internal static (ChangesFile? Log, ChangeState? State) ReadPreviousChanges(string? modelFolder, string modelName)
+    {
+        if (modelFolder is null) return (null, null);
+        var logPath = Path.Combine(modelFolder, "changes.json");
+        var statePath = Path.Combine(modelFolder, "state.json");
+        // Snapshots from before change tracking have neither file; history starts with this extraction.
+        if (!File.Exists(logPath) || !File.Exists(statePath)) return (null, null);
+        try
+        {
+            var log = JsonSerializer.Deserialize<ChangesFile>(File.ReadAllText(logPath), JsonOptions);
+            var state = JsonSerializer.Deserialize<ChangeState>(File.ReadAllText(statePath), JsonOptions);
+            if (log is { SchemaVersion: 2, Entries: not null } && state is { SchemaVersion: 1, Tables: not null, Relationships: not null }) return (log, state);
+        }
+        catch (Exception exception) when (exception is IOException or JsonException) { }
+        Console.Error.WriteLine($"Warning: {modelName}: the previous change history could not be read; it starts again from this extraction.");
+        return (null, null);
     }
 
     // Called only while holding the writer lock, after successful publication.
