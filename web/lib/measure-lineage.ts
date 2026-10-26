@@ -2,11 +2,21 @@ import type { LineageSnapshot } from './model-types';
 
 export const lineageNodeId = (tableId: string, measureId: string) => `${tableId}\u001f${measureId}`;
 
+/** Columns join the lineage as the things measures read; they never use anything themselves. */
+export const isColumnNode = (node: { kind?: string }) => node.kind === 'column';
+
+/** "3 measures · 2 columns", "1 column", "4 measures". */
+export function describeLineageCount(measures: number, columns: number) {
+  const part = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+  if (!columns) return part(measures, 'measure');
+  return measures ? `${part(measures, 'measure')} · ${part(columns, 'column')}` : part(columns, 'column');
+}
+
 /** Generations shown on each side of the selected measure. */
 export const MAX_LINEAGE_DEPTH = 3;
 
-type SideDepth = { available: number; more: boolean; count: number };
-const emptyDepth = (): SideDepth => ({ available: 0, more: false, count: 0 });
+type SideDepth = { available: number; more: boolean; count: number; columns: number };
+const emptyDepth = (): SideDepth => ({ available: 0, more: false, count: 0, columns: 0 });
 
 /** Edges run from a dependency to the measure which uses it. */
 export function lineageNeighborhood(data: LineageSnapshot, root: string, up: number, down: number, limit = 61) {
@@ -22,33 +32,41 @@ export function lineageNeighborhood(data: LineageSnapshot, root: string, up: num
   const levels = new Map<string, number>();
   if (!byId.has(root)) return { nodes: [], edges: [], omitted: 0, depth: { up: emptyDepth(), down: emptyDepth() } };
   levels.set(root, 0);
-  /** Assigns levels into `target`; returns how many new measures each generation added. */
+  /** Assigns levels into `target`; returns how many new nodes (and of those, columns) each generation added. */
   const walk = (target: Map<string, number>, adjacency: Map<string, Set<string>>, depth: number, sign: number) => {
     let frontier = [root];
     const visited = new Set(frontier);
     const added: number[] = [];
+    const addedColumns: number[] = [];
     for (let generation = 1; generation <= Math.min(MAX_LINEAGE_DEPTH + 1, Math.max(0, depth)); generation++) {
       const next: string[] = [];
       let fresh = 0;
+      let freshColumns = 0;
       for (const id of frontier) for (const neighbor of adjacency.get(id) ?? []) {
         if (visited.has(neighbor)) continue;
         // A node assigned upstream cannot act as a downstream bridge through a cycle.
         if (sign > 0 && (target.get(neighbor) ?? 0) < 0) continue;
         visited.add(neighbor);
         next.push(neighbor);
-        if (!target.has(neighbor)) { target.set(neighbor, generation * sign); fresh++; }
+        if (!target.has(neighbor)) {
+          target.set(neighbor, generation * sign);
+          fresh++;
+          if (isColumnNode(byId.get(neighbor)!)) freshColumns++;
+        }
       }
       if (!fresh) break;
       added.push(fresh);
+      addedColumns.push(freshColumns);
       frontier = next;
     }
-    return added;
+    return { added, addedColumns };
   };
   // Probe one generation past the maximum so the controls know whether more exists.
-  const side = (added: number[], shown: number): SideDepth => ({
+  const side = ({ added, addedColumns }: ReturnType<typeof walk>, shown: number): SideDepth => ({
     available: Math.min(MAX_LINEAGE_DEPTH, added.length),
     more: added.length > MAX_LINEAGE_DEPTH,
     count: added.slice(0, shown).reduce((sum, value) => sum + value, 0),
+    columns: addedColumns.slice(0, shown).reduce((sum, value) => sum + value, 0),
   });
   const upProbe = walk(new Map(levels), parents, MAX_LINEAGE_DEPTH + 1, -1);
   const shownUp = Math.min(MAX_LINEAGE_DEPTH, Math.max(0, up));
@@ -118,14 +136,24 @@ export function lineageDegrees(data: LineageSnapshot) {
 /** Measures that the most other measures build on: good starting points for exploring. */
 export function mostUsedMeasures(data: LineageSnapshot, degrees = lineageDegrees(data), limit = 8) {
   return data.nodes
-    .filter(node => (degrees.get(node.id)?.usedBy ?? 0) > 0)
+    .filter(node => !isColumnNode(node) && (degrees.get(node.id)?.usedBy ?? 0) > 0)
     .sort((a, b) => degrees.get(b.id)!.usedBy - degrees.get(a.id)!.usedBy
       || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
     .slice(0, limit);
 }
 
 /** Finds a measure by name: exact match first, then ignoring case (links may be hand-typed). */
-export function findLineageMeasure<T extends { name: string }>(nodes: readonly T[], name: string) {
+export function findLineageMeasure<T extends { name: string; kind?: string }>(nodes: readonly T[], name: string) {
+  return findByName(nodes.filter(node => !isColumnNode(node)), name);
+}
+
+/** Finds a column by table and column name; column names repeat across tables (every date table has a key). */
+export function findLineageColumn<T extends { name: string; tableName: string; kind?: string }>(nodes: readonly T[], table: string, name: string) {
+  const wantedTable = table.trim().toLowerCase();
+  return findByName(nodes.filter(node => isColumnNode(node) && node.tableName.toLowerCase() === wantedTable), name);
+}
+
+function findByName<T extends { name: string }>(nodes: readonly T[], name: string) {
   const wanted = name.trim();
   if (!wanted) return undefined;
   return nodes.find(node => node.name === wanted)
@@ -164,7 +192,8 @@ export function groupLineageLeaves(view: Neighborhood, expanded: ReadonlySet<str
     if (members.length < 3 || view.nodes.filter(n => n.level === members[0].level).length <= 6 || expanded.has(key)) continue;
     const id = 'leaf-group:' + key;
     members.forEach(n=>proxies.set(n.id,id));
-    groups.push({...members[0],id,name:members.length+' measures',hidden:false,members,height:40+Math.min(6,members.length)*36});
+    const columns = members.filter(isColumnNode).length;
+    groups.push({...members[0],id,name:describeLineageCount(members.length-columns,columns),kind:undefined,hidden:false,members,height:40+Math.min(6,members.length)*36});
   }
   const nodes: GroupedLineageNode[] = [...view.nodes.filter(n=>!proxies.has(n.id)).map(n=>({...n,height:72})),...groups];
   const edges = [...new Map(view.edges.map(e=>{
