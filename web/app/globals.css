@@ -1010,6 +1010,17 @@ button:active:not(:disabled),
 .field-row:hover {
   background: rgba(23, 23, 22, 0.035);
 }
+/* The measure whose formula is open stays marked, so it can be found again after scrolling. The reveal pulse
+   (.focused-field) plays over it and settles back into this. */
+.measure-row.active,
+.measure-row.active:hover {
+  background: rgba(85, 117, 143, 0.09);
+  box-shadow: inset 2px 0 #55758f;
+  color: #242422;
+}
+.measure-row.active > span {
+  font-weight: 500;
+}
 .focused-field { animation: field-reveal-pulse 650ms ease-in-out 2; }
 @keyframes field-reveal-pulse {
   0%,100% { background:transparent; box-shadow:inset 2px 0 transparent; }
