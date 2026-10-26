@@ -62,9 +62,10 @@ internal static class DaxMeasureLineage
                     {
                         if (aliases.Contains(token.Text)) continue;
                         if (!tablesByColumn.TryGetValue(token.Text, out var owners)) { unresolved++; continue; }
-                        // Row-context reference: unique name, else the one table among those this formula names.
+                        // Unique name, else the measure's own table (where DAX looks first), else the one table among those this formula names.
+                        var home = owners.FirstOrDefault(owner => owner.Table == table);
                         var named = owners.Where(owner => namedTables.Contains(owner.Table)).ToArray();
-                        var owner = owners.Length == 1 ? owners[0] : named.Length == 1 ? named[0] : default;
+                        var owner = owners.Length == 1 ? owners[0] : home.Column is not null ? home : named.Length == 1 ? named[0] : default;
                         if (owner.Column is null) { unresolvedColumns++; continue; }
                         ReadsColumn(owner.Table, owner.Column);
                         continue;

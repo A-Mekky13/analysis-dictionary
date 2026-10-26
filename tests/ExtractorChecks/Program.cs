@@ -33,15 +33,17 @@ try
     // Column usage: which columns each measure reads.
     var sales = Table("Sales", [
         new("total", "Total", "SUM(Sales[Amount]) + SUMX(Sales, [Price] * [Qty])", false),
-        new("both", "Both", "SUMX(Sales, [Key]) + COUNTROWS(Stock)", false),
+        new("home", "Home", "DISTINCTCOUNT([Key])", false),
         new("alias", "Alias", "SUMX(ADDCOLUMNS(Sales, \"Virtual\", 1), [Virtual])", false),
     ]) with { Columns = [new("amount", "Amount", "Double", false), new("price", "Price", "Double", true), new("qty", "Qty", "Int64", false), new("key", "Key", "Int64", false)] };
     var stock = Table("Stock", []) with { Columns = [new("qty", "Qty", "Int64", false), new("key", "Key", "Int64", false)] };
-    var usage = DaxMeasureLineage.Build([sales, stock]);
+    var report = Table("Report", [new("both", "Both", "SUMX(Sales, [Key]) + COUNTROWS(Stock)", false)]);
+    var usage = DaxMeasureLineage.Build([sales, stock, report]);
     string ColumnNode(string table, string column) => LineageDiscoverer.NodeId(table, column);
     var totalReads = usage.Edges.Where(edge => edge.Target == LineageDiscoverer.NodeId("Sales", "total")).Select(edge => edge.Source).Order().ToArray();
     Check(totalReads.SequenceEqual(new[] { ColumnNode("Sales", "amount"), ColumnNode("Sales", "price"), ColumnNode("Sales", "qty") }.Order()), "Qualified, unique and formula-scoped column references must resolve to their table");
-    Check(!usage.Edges.Any(edge => edge.Target == LineageDiscoverer.NodeId("Sales", "both")) && usage.UnresolvedColumnCount == 1, "A column name in several tables the formula names must be left out and counted");
+    Check(usage.Edges.Single(edge => edge.Target == LineageDiscoverer.NodeId("Sales", "home")).Source == ColumnNode("Sales", "key"), "An unqualified column in several tables must resolve to the measure's own table when it has one");
+    Check(!usage.Edges.Any(edge => edge.Target == LineageDiscoverer.NodeId("Report", "both")) && usage.UnresolvedColumnCount == 1, "A column name in several tables the formula names must be left out and counted");
     Check(!usage.Edges.Any(edge => edge.Target == LineageDiscoverer.NodeId("Sales", "alias")), "Virtual column aliases must not create column usage");
     Check(usage.Status == "complete", "Column ambiguity must not mark measure lineage incomplete");
     var priceNode = usage.Nodes.Single(node => node.Id == ColumnNode("Sales", "price"));
