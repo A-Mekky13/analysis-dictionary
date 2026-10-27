@@ -35,6 +35,7 @@ import {
   loadCalculatedExpression,
   loadGraph,
   loadLineage,
+  loadChanges,
   loadModelOptions,
   loadSearch,
   loadTableDetail,
@@ -42,6 +43,8 @@ import {
 } from '@/lib/model-loader';
 import type {
   LineageSnapshot,
+  ModelChange,
+  ModelChanges,
   ModelSnapshot,
   SearchEntry,
   TableDetail,
@@ -63,6 +66,9 @@ import { ModelPicker } from '@/components/model-picker';
 import { MeasureLineage } from '@/components/measure-lineage';
 import { isColumnNode, lineageNodeId } from '@/lib/measure-lineage';
 import { readLineageLink, writeLineageLink } from '@/lib/lineage-link';
+import { ChangesPanel } from '@/components/changes-panel';
+import { readLabs } from '@/lib/labs';
+import { CHANGE_WINDOWS, changedFields, changeKey, changesInWindow, describeChangeCount, type ChangeWindow } from '@/lib/model-changes';
 import {
   clampVirtualScroll,
   isCurrentFieldReveal,
@@ -220,6 +226,11 @@ const readLastModel = () => {
     return null;
   }
 };
+
+// Read once per page load; the server always renders with labs off.
+let labsCache: boolean | undefined;
+const labsSnapshot = () => (labsCache ??= readLabs());
+const noSubscription = () => () => {};
 
 type HistoryMode = 'push' | 'replace' | 'none';
 // Table, model and view changes push history entries, so the browser's Back button steps through them.
@@ -914,6 +925,47 @@ export function ModelCatalog() {
       </button>
     );
   };
+  // Changes is a labs feature: hidden unless this browser opted in with ?labs=1.
+  const labs = useSyncExternalStore(noSubscription, labsSnapshot, () => false);
+  // Change history from the extractor's rolling log; older extractions have none, and then nothing shows.
+  const [changeLog, setChangeLog] = useState<{ path: string; data: ModelChanges } | null>(null);
+  const [changesOpen, setChangesOpen] = useState(false);
+  const [changesWindow, setChangesWindow] = useState<ChangeWindow>('7');
+  const changesPath = activeModel.changesPath;
+  useEffect(() => {
+    if (!labs || !changesPath || changeLog?.path === changesPath) return;
+    const controller = new AbortController();
+    loadChanges(changesPath, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setChangeLog({ path: changesPath, data });
+      })
+      .catch(() => {
+        // Change history is extra information; the rest of the app works without it.
+      });
+    return () => controller.abort();
+  }, [labs, changesPath, changeLog]);
+  const modelChanges = labs && changesPath && changeLog?.path === changesPath ? changeLog.data : null;
+  const windowChanges = useMemo(
+    () => (modelChanges ? changesInWindow(modelChanges, activeModel.capturedAt, changesWindow) : []),
+    [modelChanges, activeModel.capturedAt, changesWindow],
+  );
+  const changedFieldMap = useMemo(() => changedFields(windowChanges), [windowChanges]);
+  const changeDot = (kind: 'column' | 'measure', name: string) => {
+    const change = selectedDetail && changedFieldMap.get(changeKey(kind, selectedDetail.name, name));
+    if (!change) return null;
+    const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Africa/Cairo' }).format(new Date(change.at));
+    const label = [`${change.change[0].toUpperCase()}${change.change.slice(1)} ${date}`, change.detail].filter(Boolean).join(' · ');
+    return <span className="change-dot" title={label}><span className="sr-only">{label}</span></span>;
+  };
+  const openChange = (change: ModelChange) => {
+    // Relationships open their "from" table.
+    const table = activeModel.tables.find((item) => item.name.toLowerCase() === change.table.toLowerCase());
+    if (!table) return;
+    setChangesOpen(false);
+    setLineageView(false);
+    if (change.kind === 'measure' || change.kind === 'column') selectTable(table.id, change.kind, change.name);
+    else selectTable(table.id);
+  };
   const fieldListResetKey = `${selectedId}:${panelTab}:${fieldFilter}:${showHidden}`;
   const setRevealedField = useCallback((node: HTMLElement | null) => {
     if (!node || !fieldRevealVersion) return;
@@ -1037,6 +1089,11 @@ export function ModelCatalog() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
   const onPageKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key === 'Escape' && changesOpen && !event.defaultPrevented && !expandedDaxDialog) {
+      event.preventDefault();
+      setChangesOpen(false);
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       if (expandedDaxDialog || lineageView) return;
@@ -1270,9 +1327,34 @@ export function ModelCatalog() {
         </label>
       </section>
       {activeModel.capturedAt && (
-        <span className="snapshot-timestamp" title={activeModel.capturedAt}>
-          Extracted {formatSnapshotDate(activeModel.capturedAt)}
-        </span>
+        <div className={`snapshot-timestamp ${changesOpen && modelChanges ? 'changes-open' : ''}`}>
+          <span title={activeModel.capturedAt}>Extracted {formatSnapshotDate(activeModel.capturedAt)}</span>
+          {modelChanges && (
+            <>
+              <span aria-hidden="true"> · </span>
+              <button
+                type="button"
+                className="changes-link"
+                aria-expanded={changesOpen}
+                onClick={() => setChangesOpen((open) => !open)}
+              >
+                {windowChanges.length ? describeChangeCount(windowChanges.length) : 'No changes'} · {CHANGE_WINDOWS.find((option) => option.id === changesWindow)!.label.toLowerCase()}
+              </button>
+            </>
+          )}
+          {changesOpen && modelChanges && (
+            <ChangesPanel
+              modelName={activeModel.name}
+              changes={modelChanges}
+              capturedAt={activeModel.capturedAt}
+              entries={windowChanges}
+              window={changesWindow}
+              onWindowChange={setChangesWindow}
+              onOpen={openChange}
+              onClose={() => setChangesOpen(false)}
+            />
+          )}
+        </div>
       )}
       <div className="canvas-tools" aria-label="Graph view controls">
         <button title="Fit to screen" aria-label="Fit to screen" onClick={fitView}>
@@ -1304,6 +1386,14 @@ export function ModelCatalog() {
           <span>Back and Forward step through what you opened</span>
           <span>Measure lineage (top) shows how measures build on each other and which columns they read</span>
           <span>A column&rsquo;s &ldquo;used by&rdquo; count opens the measures that read it</span>
+          {labs && <span>The changes link (bottom left) lists what changed between extractions; a dot marks a changed field</span>}
+          <span className="graph-info-labs">
+            Change log:{' '}
+            <button type="button" title="Copy a link that shows the change log in this browser" onClick={() => void copyText(`${location.origin}/?labs=1`, 'Change log on link')}>?labs=1</button>{' '}
+            on ·{' '}
+            <button type="button" title="Copy a link that hides the change log in this browser" onClick={() => void copyText(`${location.origin}/?labs=0`, 'Change log off link')}>?labs=0</button>{' '}
+            off
+          </span>
           <small>Ctrl K to search · results also count matches in other models</small>
         </div>
       )}
@@ -1453,6 +1543,7 @@ export function ModelCatalog() {
                         >
                           <Columns3 size={14} />
                           <span>{column.name}</span>
+                          {changeDot('column', column.name)}
                           <small>
                             {columnUsage(column)}
                             {column.dataType}
@@ -1498,6 +1589,7 @@ export function ModelCatalog() {
                         >
                           <Braces size={14} />
                           <span>{measure.name}</span>
+                          {changeDot('measure', measure.name)}
                           <ChevronDown size={13} />
                         </button>
                       )}

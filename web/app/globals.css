@@ -666,7 +666,8 @@ button {
 .field-row,
 .measure-row {
   display: grid;
-  grid-template-columns: 22px 1fr auto;
+  /* icon, name, optional change dot, trailing detail */
+  grid-template-columns: 22px minmax(0, 1fr) auto auto;
   align-items: center;
   width: 100%;
   min-height: 42px;
@@ -1253,11 +1254,275 @@ button:focus-visible {
   color: #242422;
   font-size: 12px;
 }
+/* Labs switch links: click to copy. */
+.graph-info-labs button {
+  padding: 1px 5px;
+  border: 1px solid #d8d7d1;
+  border-radius: 5px;
+  color: #55758f;
+  background: transparent;
+  font: 10px var(--font-geist-mono), monospace;
+  cursor: copy;
+}
+.graph-info-labs button:hover {
+  border-color: #55758f;
+}
 .graph-info small {
   border-top: 1px solid #d8d7d1;
   padding-top: 8px;
   color: #999892;
   font-family: var(--font-geist-mono), monospace;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Changes: the footer link and the panel that opens above it. */
+.snapshot-timestamp.changes-open {
+  z-index: 13;
+}
+.changes-link {
+  padding: 0;
+  border: 0;
+  color: #55758f;
+  background: transparent;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgba(85, 117, 143, 0.35);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.changes-link:hover {
+  color: #34536b;
+}
+.changes-panel {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  display: flex;
+  flex-direction: column;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(68vh, 620px);
+  border: 1px solid #cecdc7;
+  border-radius: 14px;
+  color: #242422;
+  background: #f7f7f4;
+  box-shadow: 0 15px 45px rgba(30, 30, 28, 0.12);
+  animation: menu-in 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  font: 12px/1.4 var(--font-geist-sans), Arial, Helvetica, sans-serif;
+  letter-spacing: normal;
+}
+.changes-panel header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 14px 14px 0 16px;
+}
+.changes-panel header strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.changes-panel header span {
+  color: #8a8983;
+  font-size: 11px;
+}
+.changes-panel header button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  border: 0;
+  border-radius: 8px;
+  color: #77766f;
+  background: transparent;
+  cursor: pointer;
+}
+.changes-panel header button:hover {
+  background: rgba(23, 23, 22, 0.06);
+}
+.changes-windows {
+  display: flex;
+  width: max-content;
+  margin: 10px 16px 0;
+  padding: 2px;
+  border: 1px solid #d4d3cc;
+  border-radius: 999px;
+}
+.changes-windows button {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 999px;
+  color: #66655f;
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+}
+.changes-windows button[aria-pressed='true'] {
+  color: #fafaf6;
+  background: #30302a;
+}
+.changes-summary {
+  margin: 8px 16px 10px;
+  color: #8a8983;
+  font-size: 11px;
+}
+.changes-list {
+  overflow: auto;
+  padding: 0 16px 12px;
+  border-top: 1px solid #e3e2dc;
+}
+.changes-list h3 {
+  margin: 12px 0 4px;
+  color: #8a8983;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.changes-list h3 span {
+  margin-left: 4px;
+  color: #b0afa8;
+}
+.changes-empty {
+  margin: 16px 0 6px;
+  color: #77766f;
+}
+.change-row {
+  border-top: 1px solid #ebeae4;
+}
+.change-line {
+  display: flex;
+  align-items: center;
+}
+.change-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+}
+button.change-main {
+  cursor: pointer;
+}
+button.change-main:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.change-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.change-name strong {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-name small {
+  overflow: hidden;
+  color: #8a8983;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-main time {
+  color: #9b9a95;
+  font: 10px var(--font-geist-mono), monospace;
+  white-space: nowrap;
+}
+.change-tag {
+  flex: none;
+  width: 58px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+.change-tag.is-added {
+  color: #3b5a2a;
+  background: #e3eedc;
+}
+.change-tag.is-removed {
+  color: #7a3b2a;
+  background: #f3e1dc;
+}
+.change-tag.is-changed,
+.change-tag.is-renamed {
+  color: #4a5a66;
+  background: #e6eaed;
+}
+.change-dax-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-left: 6px;
+  border: 0;
+  border-radius: 7px;
+  color: #77766f;
+  background: transparent;
+  cursor: pointer;
+}
+.change-dax-toggle:hover {
+  background: rgba(23, 23, 22, 0.06);
+}
+.change-dax-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.change-diff {
+  display: grid;
+  overflow: auto;
+  max-height: 260px;
+  margin: 0 0 10px;
+  border-radius: 10px;
+  padding: 8px 0;
+  color: #f4f4f1;
+  background: #191918;
+  font: 10px/1.6 var(--font-geist-mono), monospace;
+}
+.change-diff > span {
+  display: flex;
+  padding: 0 12px 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.change-diff i {
+  width: 14px;
+  flex: none;
+  color: #8a8983;
+  font-style: normal;
+}
+.change-diff-del {
+  background: rgba(196, 92, 72, 0.22);
+}
+.change-diff-add {
+  background: rgba(104, 160, 88, 0.22);
+}
+.change-diff > .change-diff-gap {
+  padding-left: 20px;
+  color: #8a8983;
+  font-style: italic;
+}
+/* A field that changed in the selected Changes window. */
+.change-dot {
+  width: 6px;
+  height: 6px;
+  margin: 0 10px 0 6px;
+  border-radius: 50%;
+  background: #55758f;
 }
 .toast {
   position: fixed;

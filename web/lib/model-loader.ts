@@ -33,6 +33,7 @@ type RawGraph = {
   }>;
   relationships: Array<{ sourceTableId: string; targetTableId: string }>;
   lineagePath?: string | null;
+  changesPath?: string | null;
 };
 type RawDetail = {
   schemaVersion: number;
@@ -98,6 +99,7 @@ export const loadGraph = async (
     capturedAt: raw.capturedAt,
     searchPath: option.searchPath,
     lineagePath: raw.lineagePath ?? undefined,
+    changesPath: raw.changesPath ?? undefined,
     tables: raw.tables,
     links: raw.relationships.map((link) => ({
       source: link.sourceTableId,
@@ -116,6 +118,16 @@ export const loadLineage = async (path: string, signal?: AbortSignal): Promise<i
   }
   if (raw.edges.some(edge => !edge || !ids.has(edge.source) || !ids.has(edge.target))) throw new Error('Invalid lineage edge');
   return { status: raw.status, nodes: raw.nodes, edges: raw.edges, unresolvedCount: raw.unresolvedCount ?? 0, warning: raw.warning };
+};
+
+const changeKinds = ['table', 'column', 'measure', 'relationship'];
+const changeTypes = ['added', 'removed', 'changed', 'renamed'];
+export const loadChanges = async (path: string, signal?: AbortSignal): Promise<import('@/lib/model-types').ModelChanges> => {
+  const raw = await getJson<import('@/lib/model-types').ModelChanges>(path, signal);
+  if (typeof raw.trackedSince !== 'string' || !Array.isArray(raw.entries)) throw new Error('Invalid change history');
+  for (const entry of raw.entries)
+    if (!entry || typeof entry.at !== 'string' || !changeKinds.includes(entry.kind) || !changeTypes.includes(entry.change) || typeof entry.table !== 'string' || typeof entry.name !== 'string') throw new Error('Invalid change entry');
+  return { trackedSince: raw.trackedSince, entries: raw.entries };
 };
 
 type SearchFile = {

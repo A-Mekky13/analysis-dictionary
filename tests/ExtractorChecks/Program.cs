@@ -144,6 +144,60 @@ try
     Console.WriteLine("PASS: lineage scope, direction, compound IDs, faults, incomplete references and lazy publication");
     Console.WriteLine("PASS: publication, retained generations, staging failure, empty extraction, filename collisions and split DAX");
 
+    // Change history: what changed between two extractions.
+    var then = new DateTimeOffset(2026, 10, 1, 8, 0, 0, TimeSpan.Zero);
+    var later = then.AddDays(1);
+    var beforeModel = new ModelSnapshot(2, "changes", "Changes", then, [
+        Table("Sales", [new("total", "Total", "SUM(Sales[Amount])", false), new("old", "Old", "1", false), new("gone", "Gone", "2", false), new("moved", "Moved", "3", false)])
+            with { Columns = [new("amount", "Amount", "Double", false), new("key", "Key", "Int64", false)] },
+        Table("Stock", [new("stock", "Stock Count", "5", false)]),
+    ], [new("r1", "Sales", "Stock")]);
+    var afterModel = beforeModel with { CapturedAt = later, Tables = [
+        Table("Sales", [new("total", "Total", "SUM(Sales[Amount]) * 2", false), new("renamed", "Renamed", "1", false), new("added", "Added", "4", true)])
+            with { Columns = [new("amount", "Amount", "Decimal", true), new("new", "New", "String", false)] },
+        Table("Report", [new("moved", "Moved", "3", false)]),
+    ], Relationships = [new("r2", "Sales", "Report")] };
+    var changes = ModelChanges.Compare(ModelChanges.Capture(beforeModel), ModelChanges.Capture(afterModel), later);
+    string Describe(ChangeEntry entry) => $"{entry.Kind} {entry.Change} {entry.Table}/{entry.Name}" + (entry.Detail is null ? "" : $" ({entry.Detail})");
+    var described = changes.Select(Describe).ToArray();
+    string[] expected = [
+        "measure added Sales/Added", "measure changed Report/Moved (moved from Sales)", "measure renamed Sales/Renamed (was Old)", "measure removed Sales/Gone", "measure changed Sales/Total (DAX edited)",
+        "table added Report/Report", "table removed Stock/Stock",
+        "column changed Sales/Amount (Double → Decimal · now hidden)", "column removed Sales/Key", "column added Sales/New",
+        "relationship added Sales/Report", "relationship removed Sales/Stock",
+    ];
+    Check(described.Order().SequenceEqual(expected.Order()), "Change comparison must find each addition, removal, edit, move and rename: " + string.Join("; ", described));
+    Check(changes.Single(entry => entry.Name == "Total") is { Before: "SUM(Sales[Amount])", After: "SUM(Sales[Amount]) * 2" }, "Edited measures must keep their DAX before and after");
+    Check(changes.Select(entry => entry.Kind).SequenceEqual(changes.Select(entry => entry.Kind).OrderBy(kind => Array.IndexOf(new[] { "measure", "table", "column", "relationship" }, kind))), "Changes must be grouped measures, tables, columns, then relationships");
+    Check(!changes.Any(entry => entry.Name == "Stock Count"), "Measures of a removed table must be covered by the table's entry");
+    Check(ModelChanges.Compare(ModelChanges.Capture(afterModel), ModelChanges.Capture(afterModel), later).Count == 0, "An unchanged model must have no changes");
+
+    var started = ModelChanges.Update(null, null, ModelChanges.Capture(beforeModel), then);
+    Check(started.TrackedSince == then && started.Entries.Count == 0, "Without earlier history, tracking must start empty at this extraction");
+    var olderLog = new ChangesFile(2, then.AddDays(-60), [new(later.AddDays(-40), "table", "added", "Ancient", "Ancient"), new(later.AddDays(-5), "table", "added", "Recent", "Recent")]);
+    var updated = ModelChanges.Update(olderLog, ModelChanges.Capture(beforeModel), ModelChanges.Capture(afterModel), later);
+    Check(updated.TrackedSince == olderLog.TrackedSince && updated.Entries.Count == changes.Count + 1 && updated.Entries[0].At == later && updated.Entries[^1].Table == "Recent",
+        "The log must put new changes first, keep entries inside 30 days and drop older ones");
+
+    var historyOutput = Path.Combine(output, "changes-check");
+    async Task<(JsonDocument Graph, ChangesFile Log)> PublishAndRead(ModelSnapshot model)
+    {
+        await SnapshotWriter.WriteAsync(historyOutput, [model]);
+        using var published = JsonDocument.Parse(File.ReadAllText(Path.Combine(historyOutput, "models.json")));
+        var publishedGraph = JsonDocument.Parse(File.ReadAllText(Path.Combine(historyOutput, published.RootElement.GetProperty("models")[0].GetProperty("graphPath").GetString()!)));
+        var log = JsonSerializer.Deserialize<ChangesFile>(File.ReadAllText(Path.Combine(historyOutput, publishedGraph.RootElement.GetProperty("changesPath").GetString()!)), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        return (publishedGraph, log);
+    }
+    var (firstGraph, firstLog) = await PublishAndRead(beforeModel);
+    Check(firstLog.Entries.Count == 0 && firstLog.TrackedSince == then, "The first published extraction must start an empty history");
+    var (_, secondLog) = await PublishAndRead(afterModel);
+    Check(secondLog.Entries.Count == changes.Count && secondLog.TrackedSince == then, "The next extraction must log its changes against the published one");
+    var (_, thirdLog) = await PublishAndRead(afterModel with { CapturedAt = later.AddHours(2) });
+    Check(thirdLog.Entries.Count == changes.Count && thirdLog.Entries.All(entry => entry.At == later), "An unchanged extraction must carry earlier changes forward");
+    Check(!JsonSerializer.Serialize(thirdLog.Entries.First(entry => entry.Kind == "table"), webJson).Contains("before"), "Empty change fields must be left out of the file");
+    firstGraph.Dispose();
+    Console.WriteLine("PASS: change comparison, renames, moves, rolling 30-day log and publication");
+
     var retentionRoot = Path.Combine(output, "retention-check");
     var retentionSnapshots = Path.Combine(retentionRoot, "snapshots");
     Directory.CreateDirectory(retentionSnapshots);
