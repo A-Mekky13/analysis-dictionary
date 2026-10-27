@@ -1254,6 +1254,19 @@ button:focus-visible {
   color: #242422;
   font-size: 12px;
 }
+/* Labs switch links: click to copy. */
+.graph-info-labs button {
+  padding: 1px 5px;
+  border: 1px solid #d8d7d1;
+  border-radius: 5px;
+  color: #55758f;
+  background: transparent;
+  font: 10px var(--font-geist-mono), monospace;
+  cursor: copy;
+}
+.graph-info-labs button:hover {
+  border-color: #55758f;
+}
 .graph-info small {
   border-top: 1px solid #d8d7d1;
   padding-top: 8px;

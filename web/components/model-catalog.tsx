@@ -1387,6 +1387,13 @@ export function ModelCatalog() {
           <span>Measure lineage (top) shows how measures build on each other and which columns they read</span>
           <span>A column&rsquo;s &ldquo;used by&rdquo; count opens the measures that read it</span>
           {labs && <span>The changes link (bottom left) lists what changed between extractions; a dot marks a changed field</span>}
+          <span className="graph-info-labs">
+            Labs (unfinished features):{' '}
+            <button type="button" title="Copy a link that turns labs on in this browser" onClick={() => void copyText(`${location.origin}/?labs=1`, 'Labs on link')}>?labs=1</button>{' '}
+            on ·{' '}
+            <button type="button" title="Copy a link that turns labs off in this browser" onClick={() => void copyText(`${location.origin}/?labs=0`, 'Labs off link')}>?labs=0</button>{' '}
+            off
+          </span>
           <small>Ctrl K to search · results also count matches in other models</small>
         </div>
       )}
