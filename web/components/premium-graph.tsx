@@ -1085,7 +1085,19 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             pointerDirty = runtime.pointerX >= 0;
           }
         }
-        // Idle drift: a slow turn once nobody has touched or pointed at the overview for a moment.
+        // Idle drift: a slow turn once nobody has touched the overview or pointed inside the ball of tables for a moment.
+        let pointerOverBall = false;
+        if (runtime.pointerX >= 0) {
+          camera.updateMatrixWorld();
+          const centre = tempPosition.copy(graphRoot.position).applyMatrix4(camera.matrixWorldInverse);
+          const depth = Math.max(1, -centre.z);
+          centre.applyMatrix4(camera.projectionMatrix);
+          const focalPixels = height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+          // The farthest table plus the largest sphere, and a little margin to reach a node without stopping late.
+          const radius = ((farthest + 6) * focalPixels) / depth + 16;
+          pointerOverBall =
+            Math.hypot(runtime.pointerX - ((centre.x + 1) * width) / 2, runtime.pointerY - ((-centre.y + 1) * height) / 2) <= radius;
+        }
         const idle =
           !current.motionReduced &&
           !current.selectedId &&
@@ -1094,7 +1106,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           !runtime.cameraTween &&
           !runtime.spinPointer &&
           !runtime.interacting &&
-          runtime.pointerX < 0 &&
+          !pointerOverBall &&
           runtime.angularVelocity.lengthSq() === 0;
         if (!idle || !runtime.wasIdle) runtime.lastActivity = time;
         runtime.wasIdle = idle;
