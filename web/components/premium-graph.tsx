@@ -19,8 +19,17 @@ import {
   clampAngularSpeed,
   decayVelocity,
   easeInOutCubic,
+  easeOutCubic,
+  ENTRANCE_DURATION,
+  ENTRANCE_STAGGER,
+  entranceProgress,
   hasFreshVelocity,
+  IDLE_DRIFT_DELAY,
+  IDLE_DRIFT_SPEED,
   integratedVelocity,
+  LINK_GROW_DURATION,
+  partialCurve,
+  stepDriftMix,
 } from '@/lib/graph-motion';
 import type { ModelLink, ModelTable } from '@/lib/model-types';
 
@@ -80,6 +89,16 @@ type Runtime = {
   pendingFullFit: boolean;
   clearFitFrame: number;
   lastSelectedId: string;
+  /** Entrance start time: 0 until the first frame, -1 once finished or skipped. */
+  introStarted: number;
+  /** Idle drift strength, 0 to 1, and the last time anyone touched the graph. */
+  driftMix: number;
+  lastActivity: number;
+  wasIdle: boolean;
+  driftTimer: number;
+  /** Relationship lines grow out from this table, starting at this time. */
+  linkGrowKey: string;
+  linkGrowStarted: number;
   /** Glides the picture from its old centre to the new one after a one-step canvas resize. */
   viewShift?: { x: number; y: number; started: number; duration: number };
   cameraTween?: {
@@ -104,6 +123,9 @@ const color = {
   fadedMid: new THREE.Color('#e4e4df'),
   fadedStrong: new THREE.Color('#ddddD7'),
 };
+// Each model's entrance plays once per page load, not again when coming back from Lineage.
+const introducedModels = new WeakSet<ModelTable[]>();
+const worldUp = new THREE.Vector3(0, 1, 0);
 const unitMatrix = new THREE.Matrix4();
 const tempPosition = new THREE.Vector3();
 const tempScale = new THREE.Vector3();
@@ -371,6 +393,12 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       );
       const modelBounds = new THREE.Box3().setFromPoints(displayPositions);
       const modelPivot = modelBounds.getCenter(new THREE.Vector3());
+      // How far each table sits from the centre, 0 to 1, so the entrance can ripple outwards.
+      const centreDistances = displayPositions.map((position) => position.distanceTo(modelPivot));
+      const farthest = Math.max(1, ...centreDistances);
+      const centreRatios = centreDistances.map((distance) => distance / farthest);
+      const playEntrance = !propsRef.current.motionReduced && !introducedModels.has(tables);
+      introducedModels.add(tables);
       const graphRoot = new THREE.Group();
       const graphContent = new THREE.Group();
       graphRoot.position.copy(modelPivot);
@@ -585,6 +613,13 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         blurOrientationKey: '',
         pendingFullFit: false,
         clearFitFrame: 0,
+        introStarted: playEntrance ? 0 : -1,
+        driftMix: 0,
+        lastActivity: 0,
+        wasIdle: false,
+        driftTimer: 0,
+        linkGrowKey: '',
+        linkGrowStarted: 0,
       };
       runtimeRef.current = runtime;
 
@@ -868,6 +903,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         activeId: string,
         line: THREE.LineSegments,
         steps: number,
+        progress = 1,
       ) => {
         const positions = line.geometry.getAttribute(
           'position',
@@ -882,10 +918,15 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           const sourceIndex = tableIndex.get(link.sourceId);
           const targetIndex = tableIndex.get(link.targetId);
           if (sourceIndex === undefined || targetIndex === undefined) return;
-          const points = curvePoints(
+          const curve = curvePoints(
             displayPositions[sourceIndex],
             displayPositions[targetIndex],
             steps,
+          );
+          // Grow each line outwards from the active table.
+          const points = partialCurve(
+            link.sourceId === activeId ? curve : curve.reverse(),
+            progress,
           );
           for (let index = 0; index < points.length - 1; index++) {
             const a = points[index],
@@ -1044,6 +1085,37 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             pointerDirty = runtime.pointerX >= 0;
           }
         }
+        // Idle drift: a slow turn once nobody has touched or pointed at the overview for a moment.
+        const idle =
+          !current.motionReduced &&
+          !current.selectedId &&
+          runtime.focusMix === 0 &&
+          runtime.introStarted < 0 &&
+          !runtime.cameraTween &&
+          !runtime.spinPointer &&
+          !runtime.interacting &&
+          runtime.pointerX < 0 &&
+          runtime.angularVelocity.lengthSq() === 0;
+        if (!idle || !runtime.wasIdle) runtime.lastActivity = time;
+        runtime.wasIdle = idle;
+        const driftActive = idle && time - runtime.lastActivity >= IDLE_DRIFT_DELAY;
+        runtime.driftMix = current.motionReduced
+          ? 0
+          : stepDriftMix(runtime.driftMix, driftActive, deltaSeconds);
+        if (runtime.driftMix > 0) {
+          graphRoot.rotateOnWorldAxis(worldUp, IDLE_DRIFT_SPEED * runtime.driftMix * deltaSeconds);
+          projectionDirty = labelsDirty = true;
+        } else if (idle && !driftActive && !runtime.driftTimer) {
+          // Nothing else is animating, so wake up when the drift is due.
+          runtime.driftTimer = window.setTimeout(() => {
+            runtime.driftTimer = 0;
+            requestFrame();
+          }, IDLE_DRIFT_DELAY - (time - runtime.lastActivity) + 16);
+        }
+        if (runtime.introStarted === 0) runtime.introStarted = time;
+        const introElapsed = runtime.introStarted > 0 ? time - runtime.introStarted : Infinity;
+        if (current.motionReduced || introElapsed >= ENTRANCE_DURATION + ENTRANCE_STAGGER) runtime.introStarted = -1;
+        const introRunning = runtime.introStarted > 0;
         const cameraChanged = controls.update();
         if (cameraChanged) projectionDirty = labelsDirty = true;
         if (pointerDirty && !runtime.navigating) pick();
@@ -1160,7 +1232,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           hoveredIndex === undefined
             ? undefined
             : displayPositions[hoveredIndex];
-        const nodeStateKey = `${current.showHidden}:${current.selectedId}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}:${runtime.focusMix.toFixed(3)}`;
+        const nodeStateKey = `${current.showHidden}:${current.selectedId}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}:${runtime.focusMix.toFixed(3)}:${introRunning ? introElapsed : 'done'}`;
         const nodesChanged = nodeStateKey !== runtime.nodeStateKey;
         if (nodesChanged) {
           projectionDirty = labelsDirty = true;
@@ -1181,11 +1253,15 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             ) {
               tempPosition.lerp(hovered, 0.085 * runtime.hoverMix);
             }
+            const entrance = introRunning ? entranceProgress(introElapsed, centreRatios[index]) : 1;
+            if (entrance < 1)
+              tempPosition.sub(modelPivot).multiplyScalar(0.55 + 0.45 * entrance).add(modelPivot);
             displayPositions[index].copy(tempPosition);
             const degree = degreeMap.get(table.id) ?? 0;
             const size =
-              (selected ? 5.8 : hover ? 5 : 3.2) +
-              Math.min(2.5, Math.sqrt(degree) * 0.72);
+              ((selected ? 5.8 : hover ? 5 : 3.2) +
+                Math.min(2.5, Math.sqrt(degree) * 0.72)) *
+              entrance;
             tempScale.setScalar(current.showHidden || !table.hidden ? size : 0);
             unitMatrix.compose(tempPosition, tempQuaternion, tempScale);
             nodes.setMatrixAt(index, unitMatrix);
@@ -1268,20 +1344,32 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
 
         // Curves live in graph space. Spin and defocus opacity must not rebuild
         // their buffers; only topology and hover displacement affect them.
-        const linkStateKey = current.selectedId
+        // Lines grow out from a newly hovered or selected table.
+        const growKey = current.selectedId || runtime.hoveredId;
+        if (growKey !== runtime.linkGrowKey) {
+          runtime.linkGrowKey = growKey;
+          runtime.linkGrowStarted = time;
+        }
+        const linkProgress =
+          current.motionReduced || !growKey
+            ? 1
+            : easeOutCubic((time - runtime.linkGrowStarted) / LINK_GROW_DURATION);
+        const linkStateKey = (current.selectedId
           ? `${current.showHidden}:${current.selectedId}`
-          : `${current.showHidden}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`;
+          : `${current.showHidden}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`) + `:${linkProgress.toFixed(3)}`;
         if (linkStateKey !== runtime.linkStateKey) {
           stats.curveBuilds++;
-          buildLinks(current.selectedId, selectedLinks, 7);
+          buildLinks(current.selectedId, selectedLinks, 7, linkProgress);
           buildLinks(
             !current.selectedId && runtime.hoveredId !== current.selectedId
               ? runtime.hoveredId
               : '',
             hoverLinks,
             6,
+            linkProgress,
           );
-          particleCurves = visibleLinks
+          // Particles travel the finished lines only.
+          particleCurves = linkProgress < 1 ? [] : visibleLinks
             .filter(
               (link) =>
                 (current.selectedId &&
@@ -1550,6 +1638,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             rootQuaternion: graphRoot.quaternion.toArray(),
             rootPivot: graphRoot.position.toArray(),
             spinning: Boolean(runtime.spinPointer),
+            drift: { mix: runtime.driftMix, idle, intro: runtime.introStarted },
             geometries: renderer.info.memory.geometries,
           });
         }
@@ -1560,7 +1649,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           (!runtime.spinPointer && runtime.angularVelocity.lengthSq() > 0) ||
           runtime.hoverMix !== runtime.hoverTarget ||
           runtime.focusMix !== runtime.focusTarget ||
-          particleIndex > 0
+          particleIndex > 0 ||
+          introRunning ||
+          runtime.driftMix > 0 ||
+          driftActive ||
+          linkProgress < 1
         )
           requestFrame();
       };
@@ -1588,6 +1681,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         cancelAnimationFrame(runtime.animation);
         cancelAnimationFrame(runtime.clearFitFrame);
         window.clearTimeout(runtime.navigationTimer);
+        window.clearTimeout(runtime.driftTimer);
         window.clearTimeout(windowResizeTimer);
         observer.disconnect();
         controls.removeEventListener('start', startNavigation);

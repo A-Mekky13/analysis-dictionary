@@ -6,6 +6,11 @@ import {
   easeInOutCubic,
   hasFreshVelocity,
   integratedVelocity,
+  ENTRANCE_DURATION,
+  ENTRANCE_STAGGER,
+  entranceProgress,
+  partialCurve,
+  stepDriftMix,
 } from '../lib/graph-motion.ts';
 
 test('velocity decay is frame-time independent', () => {
@@ -45,4 +50,31 @@ test('ease-in-out has stable endpoints and a midpoint', () => {
   assert.equal(easeInOutCubic(0.5), 0.5);
   assert.ok(easeInOutCubic(0.1) < 0.1);
   assert.ok(easeInOutCubic(0.9) > 0.9);
+});
+
+test('entrance spreads nodes out from the centre, inner ones first, and finishes', () => {
+  assert.equal(entranceProgress(0, 0), 0);
+  assert.ok(entranceProgress(300, 0) > entranceProgress(300, 1));
+  assert.equal(entranceProgress(ENTRANCE_DURATION + ENTRANCE_STAGGER, 1), 1);
+  assert.equal(entranceProgress(-50, 0), 0);
+});
+
+test('idle drift eases in slowly, stops quickly, and settles exactly', () => {
+  const starting = stepDriftMix(0, true, 0.1);
+  const stopping = stepDriftMix(1, false, 0.1);
+  assert.ok(starting > 0 && starting < 0.2);
+  assert.ok(stopping < 0.6);
+  let mix = 0;
+  for (let i = 0; i < 600; i++) mix = stepDriftMix(mix, true, 1 / 60);
+  assert.equal(mix, 1);
+  for (let i = 0; i < 120; i++) mix = stepDriftMix(mix, false, 1 / 60);
+  assert.equal(mix, 0);
+});
+
+test('partial curves end part-way along a segment and return the whole curve when done', () => {
+  const point = (x) => ({ x, clone() { return point(this.x); }, lerp(other, alpha) { this.x += (other.x - this.x) * alpha; return this; } });
+  const line = [point(0), point(1), point(2), point(3)];
+  assert.deepEqual(partialCurve(line, 0.5).map((p) => p.x), [0, 1, 1.5]);
+  assert.equal(partialCurve(line, 1), line);
+  assert.deepEqual(partialCurve(line, 0).map((p) => p.x), [0]);
 });

@@ -34,3 +34,39 @@ export function easeInOutCubic(value: number) {
   const t = Math.max(0, Math.min(1, value));
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
+
+export function easeOutCubic(value: number) {
+  const t = Math.max(0, Math.min(1, value));
+  return 1 - Math.pow(1 - t, 3);
+}
+
+/** Entrance: nodes spread out from the model's centre, the inner ones first. */
+export const ENTRANCE_DURATION = 650;
+export const ENTRANCE_STAGGER = 350;
+export function entranceProgress(elapsedMs: number, distanceRatio: number) {
+  return easeOutCubic((elapsedMs - Math.max(0, Math.min(1, distanceRatio)) * ENTRANCE_STAGGER) / ENTRANCE_DURATION);
+}
+
+/** Idle drift: a slow turn (about three minutes per revolution) once the graph has been left alone. */
+export const IDLE_DRIFT_SPEED = 0.035;
+export const IDLE_DRIFT_DELAY = 2500;
+/** Eases the drift in and out instead of starting or stopping abruptly; settles exactly at 0 or 1. */
+export function stepDriftMix(mix: number, active: boolean, deltaSeconds: number) {
+  const target = active ? 1 : 0;
+  // Slow to start, quick to stop when the pointer comes back.
+  const rate = active ? 1.2 : 6;
+  const next = target + (mix - target) * Math.exp(-rate * Math.max(0, deltaSeconds));
+  return Math.abs(next - target) < 0.002 ? target : next;
+}
+
+/** Relationship lines grow out from the active table over this long. */
+export const LINK_GROW_DURATION = 380;
+/** The first `progress` of a polyline, ending part-way along a segment so growth looks continuous. */
+export function partialCurve<T extends { clone(): T; lerp(other: T, alpha: number): T }>(points: T[], progress: number): T[] {
+  if (progress >= 1 || points.length < 2) return points;
+  const length = Math.max(0, progress) * (points.length - 1);
+  const whole = Math.floor(length);
+  const result = points.slice(0, whole + 1);
+  if (length > whole) result.push(points[whole].clone().lerp(points[whole + 1], length - whole));
+  return result;
+}
