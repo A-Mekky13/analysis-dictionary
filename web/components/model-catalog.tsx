@@ -67,6 +67,7 @@ import { MeasureLineage } from '@/components/measure-lineage';
 import { isColumnNode, lineageNodeId } from '@/lib/measure-lineage';
 import { readLineageLink, writeLineageLink } from '@/lib/lineage-link';
 import { ChangesPanel } from '@/components/changes-panel';
+import { readLabs } from '@/lib/labs';
 import { CHANGE_WINDOWS, changedFields, changeKey, changesInWindow, describeChangeCount, type ChangeWindow } from '@/lib/model-changes';
 import {
   clampVirtualScroll,
@@ -225,6 +226,11 @@ const readLastModel = () => {
     return null;
   }
 };
+
+// Read once per page load; the server always renders with labs off.
+let labsCache: boolean | undefined;
+const labsSnapshot = () => (labsCache ??= readLabs());
+const noSubscription = () => () => {};
 
 type HistoryMode = 'push' | 'replace' | 'none';
 // Table, model and view changes push history entries, so the browser's Back button steps through them.
@@ -919,13 +925,15 @@ export function ModelCatalog() {
       </button>
     );
   };
+  // Changes is a labs feature: hidden unless this browser opted in with ?labs=1.
+  const labs = useSyncExternalStore(noSubscription, labsSnapshot, () => false);
   // Change history from the extractor's rolling log; older extractions have none, and then nothing shows.
   const [changeLog, setChangeLog] = useState<{ path: string; data: ModelChanges } | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
   const [changesWindow, setChangesWindow] = useState<ChangeWindow>('7');
   const changesPath = activeModel.changesPath;
   useEffect(() => {
-    if (!changesPath || changeLog?.path === changesPath) return;
+    if (!labs || !changesPath || changeLog?.path === changesPath) return;
     const controller = new AbortController();
     loadChanges(changesPath, controller.signal)
       .then((data) => {
@@ -935,8 +943,8 @@ export function ModelCatalog() {
         // Change history is extra information; the rest of the app works without it.
       });
     return () => controller.abort();
-  }, [changesPath, changeLog]);
-  const modelChanges = changesPath && changeLog?.path === changesPath ? changeLog.data : null;
+  }, [labs, changesPath, changeLog]);
+  const modelChanges = labs && changesPath && changeLog?.path === changesPath ? changeLog.data : null;
   const windowChanges = useMemo(
     () => (modelChanges ? changesInWindow(modelChanges, activeModel.capturedAt, changesWindow) : []),
     [modelChanges, activeModel.capturedAt, changesWindow],
@@ -1378,7 +1386,7 @@ export function ModelCatalog() {
           <span>Back and Forward step through what you opened</span>
           <span>Measure lineage (top) shows how measures build on each other and which columns they read</span>
           <span>A column&rsquo;s &ldquo;used by&rdquo; count opens the measures that read it</span>
-          <span>The changes link (bottom left) lists what changed between extractions; a dot marks a changed field</span>
+          {labs && <span>The changes link (bottom left) lists what changed between extractions; a dot marks a changed field</span>}
           <small>Ctrl K to search · results also count matches in other models</small>
         </div>
       )}
