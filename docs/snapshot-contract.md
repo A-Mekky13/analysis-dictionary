@@ -42,3 +42,15 @@ The lineage file contains `schemaVersion: 2`, model `id`, `status` (`complete`, 
 The extractor scans measure DAX locally and resolves identifier tokens against the extracted model metadata. Only direct measure-to-measure references are included; column paths, calculation-group effects, dynamic format strings and report usage are excluded. Ambiguous or unsupported references are omitted and marked partial. Complete means no unresolved references were detected within this scope, not equivalence to server evaluation.
 
 The UI defaults to one generation per side and expands up to three independently in either direction, handles shared dependencies/cycles, and displays at most 61 nearest measures with an explicit omitted count. Hidden measures are identified within lineage so dependency chains remain intact (the normal catalog's hidden toggle is not a security boundary).
+
+Column usage extends the same file: nodes with `kind: "column"` are columns that measures read, and an edge from a column node to a measure node means the measure reads that column. Measure nodes have no `kind`. An unqualified `[Column]` resolves to the only table with that column, then to the measure's own table, then to the single table the formula names; anything still ambiguous is left out.
+
+# Change history (additive v2 extension)
+
+`graph.json` optionally includes `changesPath`, pointing to the model's `changes.json`. Graphs without it remain supported; the app then shows no change information.
+
+`changes.json` contains `schemaVersion: 2`, `trackedSince` (the first extraction that recorded history), and `entries`, newest first. Each entry has `at` (the extraction that found it), `kind` (`table`, `column`, `measure`, or `relationship`), `change` (`added`, `removed`, `changed`, or `renamed`), `table`, `name`, and optional `detail`, `before`, and `after`. Relationships use `table` for the "from" table and `name` for the "to" table. `before`/`after` hold measure DAX. Entries older than 30 days are dropped.
+
+`state.json` (`schemaVersion: 1`) sits beside it and holds the names, data types, visibility, and DAX the next extraction compares against. The app never reads it.
+
+Each extraction reads the previous generation's `changes.json` and `state.json` through the current `models.json`. Objects are matched by name, so table and column renames appear as a removal plus an addition; a measure renamed with identical DAX in the same table is recorded as `renamed`, and a measure that moves table as `changed` with "moved from". Row counts and processing times are not tracked. If the previous files are missing or unreadable, history starts again with a warning instead of failing the extraction.

@@ -9,6 +9,8 @@ An interactive dictionary for SQL Server Analysis Services / Power BI Tabular mo
 - Inspect table source information, row counts, processing time, partitions, fields, and measures.
 - Read and copy measure DAX definitions.
 - Read and copy calculated-table DAX expressions when the server exposes calculated-partition metadata.
+- Follow measure lineage: which measures a measure builds on, which build on it, and which columns each one reads ("used by N" on a column opens them).
+- See what changed between extractions (a labs feature; see below).
 - Keep generated snapshots separate from the application source and load detail/DAX data only when needed.
 
 ## Project structure
@@ -36,6 +38,14 @@ npm run dev
 
 Open the local URL printed by the development server. The app uses metadata in `web/public/data/`. If no extracted snapshot is available, use the demo fallback with `?demo=1`.
 
+### Labs features
+
+Unfinished features are hidden unless a browser opts in. Add `?labs=1` to the URL once to turn them on, for example `http://localhost:3000/?labs=1`, and `?labs=0` to turn them off. Each browser remembers its choice, because the app rewrites its URL as you move around. When the URL already has settings, join with `&`: `?model=Monitoring&labs=1`. The help pop-up (the ⓘ button) has both links ready to copy.
+
+Current labs features:
+
+- **Changes**: a link next to the extraction date lists what changed between extractions over the last extraction, 7 days, or 30 days (measures with a before/after DAX diff, tables, columns, and relationships), and a dot marks changed fields in the Tables panel. The extractor records changes whether or not labs is on, so history is already there when you turn it on.
+
 ## Extract model metadata
 
 The extractor is read-only: it does not process, refresh, or modify the server model.
@@ -48,6 +58,8 @@ dotnet run --project extractor -- `
   --output "web/public/data" `
   --models "Finance,Sales"
 ```
+
+Each extraction also compares every model with the previously published one and adds the differences to a rolling 30-day change log. History starts with the first extraction that records it; a model left out of an extraction starts its history again the next time it is extracted.
 
 Omit `--models` to extract every accessible model. You can also provide these environment variables instead of command-line arguments:
 
