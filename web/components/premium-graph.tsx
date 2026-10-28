@@ -404,7 +404,6 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       const farthest = Math.max(1, ...centreDistances);
       const centreRatios = centreDistances.map((distance) => distance / farthest);
       const playEntrance = !propsRef.current.motionReduced && !introducedModels.has(tables);
-      introducedModels.add(tables);
       const graphRoot = new THREE.Group();
       const graphContent = new THREE.Group();
       graphRoot.position.copy(modelPivot);
@@ -1119,7 +1118,11 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             requestFrame();
           }, Math.max(16, IDLE_DRIFT_DELAY - (time - runtime.lastActivity) + 16));
         }
-        if (runtime.introStarted === 0) runtime.introStarted = time;
+        if (runtime.introStarted === 0) {
+          // Counted as played once it is actually drawn, so a mount that never painted doesn't use it up.
+          runtime.introStarted = time;
+          introducedModels.add(tables);
+        }
         const introElapsed = runtime.introStarted > 0 ? time - runtime.introStarted : Infinity;
         if (current.motionReduced || introElapsed >= ENTRANCE_DURATION + ENTRANCE_STAGGER) runtime.introStarted = -1;
         const introRunning = runtime.introStarted > 0;
