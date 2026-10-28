@@ -10,7 +10,11 @@ import {
   ENTRANCE_STAGGER,
   entranceProgress,
   partialCurve,
-  stepDriftMix,
+  driftStrength,
+  FOCUS_RING_DURATION,
+  focusRing,
+  IDLE_DRIFT_DELAY,
+  IDLE_DRIFT_RAMP,
 } from '../lib/graph-motion.ts';
 
 test('velocity decay is frame-time independent', () => {
@@ -59,16 +63,19 @@ test('entrance spreads nodes out from the centre, inner ones first, and finishes
   assert.equal(entranceProgress(-50, 0), 0);
 });
 
-test('idle drift eases in slowly, stops quickly, and settles exactly', () => {
-  const starting = stepDriftMix(0, true, 0.1);
-  const stopping = stepDriftMix(1, false, 0.1);
-  assert.ok(starting > 0 && starting < 0.2);
-  assert.ok(stopping < 0.6);
-  let mix = 0;
-  for (let i = 0; i < 600; i++) mix = stepDriftMix(mix, true, 1 / 60);
-  assert.equal(mix, 1);
-  for (let i = 0; i < 120; i++) mix = stepDriftMix(mix, false, 1 / 60);
-  assert.equal(mix, 0);
+test('idle drift waits half a second, then ramps up smoothly to full speed', () => {
+  assert.equal(driftStrength(0), 0);
+  assert.equal(driftStrength(IDLE_DRIFT_DELAY), 0);
+  const quarter = driftStrength(IDLE_DRIFT_DELAY + IDLE_DRIFT_RAMP / 4);
+  const half = driftStrength(IDLE_DRIFT_DELAY + IDLE_DRIFT_RAMP / 2);
+  assert.ok(quarter > 0 && quarter < half && Math.abs(half - 0.5) < 1e-9);
+  assert.equal(driftStrength(IDLE_DRIFT_DELAY + IDLE_DRIFT_RAMP * 3), 1);
+});
+
+test('the focus ring fades in and tightens', () => {
+  assert.deepEqual(focusRing(0), { opacity: 0, gap: 11 });
+  assert.deepEqual(focusRing(FOCUS_RING_DURATION * 2), { opacity: 1, gap: 5 });
+  assert.ok(focusRing(100).gap < 11 && focusRing(100).opacity > 0);
 });
 
 test('partial curves end part-way along a segment and return the whole curve when done', () => {

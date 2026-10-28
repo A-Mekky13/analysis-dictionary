@@ -20,16 +20,18 @@ import {
   decayVelocity,
   easeInOutCubic,
   easeOutCubic,
+  driftStrength,
   ENTRANCE_DURATION,
   ENTRANCE_STAGGER,
   entranceProgress,
+  FOCUS_RING_DURATION,
+  focusRing,
   hasFreshVelocity,
   IDLE_DRIFT_DELAY,
   IDLE_DRIFT_SPEED,
   integratedVelocity,
   LINK_GROW_DURATION,
   partialCurve,
-  stepDriftMix,
 } from '@/lib/graph-motion';
 import type { ModelLink, ModelTable } from '@/lib/model-types';
 
@@ -91,11 +93,15 @@ type Runtime = {
   lastSelectedId: string;
   /** Entrance start time: 0 until the first frame, -1 once finished or skipped. */
   introStarted: number;
-  /** Idle drift strength, 0 to 1, and the last time anyone touched the graph. */
+  /** Idle drift strength, 0 to 1, and when the overview was last busy (camera moves count a little longer). */
   driftMix: number;
   lastActivity: number;
-  wasIdle: boolean;
   driftTimer: number;
+  /** Focus rings: one on the hovered table and one on the selected table, each with when it started. */
+  hoverRingId: string;
+  hoverRingStarted: number;
+  selectedRingId: string;
+  selectedRingStarted: number;
   /** Relationship lines grow out from this table, starting at this time. */
   linkGrowKey: string;
   linkGrowStarted: number;
@@ -615,9 +621,12 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         clearFitFrame: 0,
         introStarted: playEntrance ? 0 : -1,
         driftMix: 0,
-        lastActivity: 0,
-        wasIdle: false,
+        lastActivity: performance.now(),
         driftTimer: 0,
+        hoverRingId: '',
+        hoverRingStarted: 0,
+        selectedRingId: '',
+        selectedRingStarted: 0,
         linkGrowKey: '',
         linkGrowStarted: 0,
       };
@@ -1085,44 +1094,30 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             pointerDirty = runtime.pointerX >= 0;
           }
         }
-        // Idle drift: a slow turn once nobody has touched the overview or pointed inside the ball of tables for a moment.
-        let pointerOverBall = false;
-        if (runtime.pointerX >= 0) {
-          camera.updateMatrixWorld();
-          const centre = tempPosition.copy(graphRoot.position).applyMatrix4(camera.matrixWorldInverse);
-          const depth = Math.max(1, -centre.z);
-          centre.applyMatrix4(camera.projectionMatrix);
-          const focalPixels = height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
-          // The farthest table plus the largest sphere, and a little margin to reach a node without stopping late.
-          const radius = ((farthest + 6) * focalPixels) / depth + 16;
-          pointerOverBall =
-            Math.hypot(runtime.pointerX - ((centre.x + 1) * width) / 2, runtime.pointerY - ((-centre.y + 1) * height) / 2) <= radius;
-        }
-        const idle =
-          !current.motionReduced &&
-          !current.selectedId &&
-          runtime.focusMix === 0 &&
-          runtime.introStarted < 0 &&
-          !runtime.cameraTween &&
-          !runtime.spinPointer &&
-          !runtime.interacting &&
-          !pointerOverBall &&
-          runtime.angularVelocity.lengthSq() === 0;
-        if (!idle || !runtime.wasIdle) runtime.lastActivity = time;
-        runtime.wasIdle = idle;
-        const driftActive = idle && time - runtime.lastActivity >= IDLE_DRIFT_DELAY;
-        runtime.driftMix = current.motionReduced
-          ? 0
-          : stepDriftMix(runtime.driftMix, driftActive, deltaSeconds);
+        // Idle drift, like a slow turntable: it starts half a second after the overview stops being used, ramps up,
+        // and pauses while a table is hovered. Camera moves hold it back a little longer so they can settle.
+        const busy =
+          !!current.selectedId ||
+          runtime.focusMix > 0 ||
+          runtime.introStarted >= 0 ||
+          !!runtime.spinPointer ||
+          runtime.interacting ||
+          runtime.angularVelocity.lengthSq() > 0;
+        if (busy) runtime.lastActivity = time;
+        if (runtime.cameraTween) runtime.lastActivity = Math.max(runtime.lastActivity, time + 600);
+        const canDrift = !current.motionReduced && !busy && !runtime.cameraTween;
+        runtime.driftMix = canDrift && !runtime.hoveredId ? driftStrength(time - runtime.lastActivity) : 0;
         if (runtime.driftMix > 0) {
           graphRoot.rotateOnWorldAxis(worldUp, IDLE_DRIFT_SPEED * runtime.driftMix * deltaSeconds);
           projectionDirty = labelsDirty = true;
-        } else if (idle && !driftActive && !runtime.driftTimer) {
+          // Tables drift under a resting pointer, so check what it is over.
+          if (runtime.pointerX >= 0) pointerDirty = true;
+        } else if (canDrift && !runtime.hoveredId && !runtime.driftTimer) {
           // Nothing else is animating, so wake up when the drift is due.
           runtime.driftTimer = window.setTimeout(() => {
             runtime.driftTimer = 0;
             requestFrame();
-          }, IDLE_DRIFT_DELAY - (time - runtime.lastActivity) + 16);
+          }, Math.max(16, IDLE_DRIFT_DELAY - (time - runtime.lastActivity) + 16));
         }
         if (runtime.introStarted === 0) runtime.introStarted = time;
         const introElapsed = runtime.introStarted > 0 ? time - runtime.introStarted : Infinity;
@@ -1428,6 +1423,22 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         particles.count = particleIndex;
         if (particleIndex) particles.instanceMatrix.needsUpdate = true;
 
+        // The selected table keeps its ring while another table is hovered.
+        const hoverRingId = runtime.hoveredId === current.selectedId ? '' : runtime.hoveredId;
+        if (hoverRingId !== runtime.hoverRingId) {
+          runtime.hoverRingId = hoverRingId;
+          runtime.hoverRingStarted = time;
+        }
+        if (current.selectedId !== runtime.selectedRingId) {
+          runtime.selectedRingId = current.selectedId;
+          runtime.selectedRingStarted = time;
+        }
+        const ringAnimating =
+          !current.motionReduced &&
+          ((!!hoverRingId && time - runtime.hoverRingStarted < FOCUS_RING_DURATION) ||
+            (!!current.selectedId && time - runtime.selectedRingStarted < FOCUS_RING_DURATION));
+        if (ringAnimating) labelsDirty = true;
+
         if (ctx && labelsDirty) {
           stats.labelDraws++;
           labelsDirty = false;
@@ -1475,6 +1486,24 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             );
           }
           projectionDirty = false;
+          // Focus rings: thin dashed circles that fade in and tighten around the selected and the hovered table.
+          for (const [id, started] of [
+            [current.selectedId, runtime.selectedRingStarted],
+            [hoverRingId, runtime.hoverRingStarted],
+          ] as const) {
+            const ringItem = id ? projected[tableIndex.get(id) ?? -1] : undefined;
+            if (!ringItem?.visible || (!current.showHidden && ringItem.table.hidden)) continue;
+            const ring = focusRing(current.motionReduced ? Infinity : time - started);
+            ctx.save();
+            ctx.globalAlpha = 0.6 * ring.opacity;
+            ctx.strokeStyle = '#3d3d39';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([2.5, 3.5]);
+            ctx.beginPath();
+            ctx.arc(ringItem.x, ringItem.y, ringItem.radius + ring.gap, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
           const selectedNeighbors = adjacency.get(current.selectedId);
           if (profiling) {
             const neighborhood = projected.filter(
@@ -1650,7 +1679,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             rootQuaternion: graphRoot.quaternion.toArray(),
             rootPivot: graphRoot.position.toArray(),
             spinning: Boolean(runtime.spinPointer),
-            drift: { mix: runtime.driftMix, idle, intro: runtime.introStarted },
+            drift: { mix: runtime.driftMix, busy, intro: runtime.introStarted },
             geometries: renderer.info.memory.geometries,
           });
         }
@@ -1664,10 +1693,18 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           particleIndex > 0 ||
           introRunning ||
           runtime.driftMix > 0 ||
-          driftActive ||
+          ringAnimating ||
           linkProgress < 1
         )
           requestFrame();
+        else if (!current.motionReduced && !current.selectedId && !runtime.hoveredId && !runtime.driftTimer) {
+          // Whatever kept the overview busy settled during this frame, after the drift was decided:
+          // come back when the drift is due, or the graph would sit still until the pointer moves.
+          runtime.driftTimer = window.setTimeout(() => {
+            runtime.driftTimer = 0;
+            requestFrame();
+          }, Math.max(16, IDLE_DRIFT_DELAY - (time - runtime.lastActivity) + 16));
+        }
       };
       const visibilityChange = () => {
         if (document.hidden) {
