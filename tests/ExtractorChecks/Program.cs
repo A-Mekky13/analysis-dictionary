@@ -8,6 +8,12 @@ try
         id, id, calculatedExpression is null ? "fact" : "calculated", false, null, null,
         calculatedExpression is null ? null : new SourceSnapshot(null, "CALCULATED"),
         calculatedExpression, [], measures, []);
+    Check(SourceDetails.CopiedTable("'Dim Date - Service Date'") == "Dim Date - Service Date" && SourceDetails.CopiedTable(" 'O''Brien' ") == "O'Brien" && SourceDetails.CopiedTable("DimDate") == "DimDate", "Calculated tables that only name another table must be read as copies");
+    Check(SourceDetails.CopiedTable("SUMMARIZE('Fact', 'Fact'[Key])") is null && SourceDetails.CopiedTable("'A' + 'B'") is null && SourceDetails.CopiedTable(null) is null, "Derived calculated tables must not be read as copies");
+    Check(SourceDetails.DatabaseInM("let Source = Sql.Database(\"some-host\", \"DWH\"), x = Source{[Schema=\"dax\",Item=\"T\"]}[Data] in x") == "DWH" && SourceDetails.DatabaseInM("let Source = #\"SQL/host;DWH\" in Source") is null, "Power Query sources must yield the database name only");
+    Check(SourceDetails.DatabaseInConnectionString("Data Source=host;Initial Catalog=DWH;Integrated Security=SSPI") == "DWH" && SourceDetails.DatabaseInConnectionString("Server=h;Database=Stage") == "Stage" && SourceDetails.DatabaseInConnectionString("not a = connection;;=") is null, "Connection strings must yield the database name only");
+    Check(SourceDetails.Refers("let Source = #\"SQL/host;DWH\" in Source", "SQL/host;DWH") && SourceDetails.Refers("let s = DWHSource in s", "DWHSource") && !SourceDetails.Refers("let s = DWHSource2 in s", "DWHSource"), "Power Query references to shared sources must match whole names");
+    Check(JsonSerializer.Serialize(new SourceSnapshot("dax.T", "SQL QUERY")) == "{\"ObjectName\":\"dax.T\",\"Kind\":\"SQL QUERY\"}" && !JsonSerializer.Serialize(new ColumnSnapshot("c", "C", "String", false)).Contains("SourceColumn"), "Optional source details must not be written when absent");
     var lineageTables = new[] { Table("A", [new("m", "Base", "1", false)]), Table("B", [new("m", "Total", "[Base]", false)]) };
     var parsedLineage = DaxMeasureLineage.Build(lineageTables);
     Check(parsedLineage.Status == "complete" && parsedLineage.Edges.Single() == new MeasureLineageEdge(LineageDiscoverer.NodeId("A", "m"), LineageDiscoverer.NodeId("B", "m")), "Local DAX lineage must resolve cross-table references with dependency-to-dependent direction");

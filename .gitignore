@@ -45,3 +45,8 @@ docs/code-review-2026-10-15.md
 docs/review-fixes-2026-10-15.md
 docs/lineage-ux-review-2026-10-18.md
 docs/tables-ux-review-2026-10-19.md
+
+# Rows helper: build output and the local DWH settings (server names stay off git)
+rows-helper/bin/
+rows-helper/obj/
+rows-helper/settings.local.json

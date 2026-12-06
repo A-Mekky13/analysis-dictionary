@@ -16,5 +16,6 @@
     <Compile Include="../../extractor/DaxMeasureLineage.cs" Link="DaxMeasureLineage.cs" />
     <Compile Include="../../extractor/LineageDiscoverer.cs" Link="LineageDiscoverer.cs" />
     <Compile Include="../../extractor/PartitionRowCountDiscoverer.cs" Link="PartitionRowCountDiscoverer.cs" />
+    <Compile Include="../../extractor/SourceDetails.cs" Link="SourceDetails.cs" />
   </ItemGroup>
 </Project>
