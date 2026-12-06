@@ -590,3 +590,37 @@
     opacity: 1;
   }
 }
+
+/* "Model columns 89 | All 97" in the footer. */
+.rows-columns-choice {
+  display: inline-flex;
+  min-width: 0;
+  margin: 0 0 0 10px;
+  padding: 0;
+  border: 1px solid #d4d3cd;
+  border-radius: 12px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.rows-columns-choice button {
+  border: 0;
+  padding: 2px 9px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.rows-columns-choice button + button {
+  border-left: 1px solid #d4d3cd;
+}
+.rows-columns-choice button:hover {
+  color: var(--ink);
+}
+.rows-columns-choice button[aria-pressed='true'] {
+  color: #f6f6f3;
+  background: #30302a;
+}
+.rows-columns-choice b {
+  font-weight: 600;
+}

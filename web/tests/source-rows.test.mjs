@@ -73,3 +73,12 @@ test('a pop-out link hands over its run, and only a recent, well-formed one is j
   assert.equal(readResume(new URLSearchParams(`run=bad id!&started=${now}`), now), null, 'malformed id');
   assert.equal(readResume(new URLSearchParams('model=M&table=t'), now), null, 'no run');
 });
+
+test('the grid shows the model\'s columns unless asked for all, and everything when nothing maps', async () => {
+  const { shownColumns } = await import('../lib/source-rows.ts');
+  const col = (name, modelName = null) => ({ name, type: 'int', modelName });
+  const columns = [col('Key', 'Key'), col('Audit'), col('Amount', 'Net Amount')];
+  assert.deepEqual(shownColumns(columns, false), [0, 2]);
+  assert.deepEqual(shownColumns(columns, true), [0, 1, 2]);
+  assert.deepEqual(shownColumns([col('a'), col('b')], false), [0, 1]);
+});

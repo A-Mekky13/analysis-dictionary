@@ -20,7 +20,9 @@ import {
   partitionRuns,
   ROW_LIMIT,
   rowsPageHref,
+  shownColumns,
   sortRows,
+  type RowsColumn,
   type RowsProblem,
   type RowsResult,
   type RowsResume,
@@ -95,6 +97,8 @@ export function SourceRows({
   const [shownSource, setShownSource] = useState<string | null>(initialSource ?? target.sourceHint ?? null);
   const [chain, setChain] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Model columns only by default; the choice holds while the window is open, across sources.
+  const [allColumns, setAllColumns] = useState(false);
   const running = useRef<{ controller: AbortController; run: string } | null>(null);
   const rootRef = useRef<HTMLElement>(null);
 
@@ -339,7 +343,7 @@ export function SourceRows({
         )}
         {phase.kind === 'done' &&
           (phase.result.rows.length ? (
-            <RowsGrid result={phase.result} key={`${phase.result.source}:${attempt}`} />
+            <RowsGrid result={phase.result} visible={shownColumns(phase.result.columns, allColumns)} key={`${phase.result.source}:${attempt}`} />
           ) : (
             <Notice message={`${phase.result.source} has no rows.`} />
           ))}
@@ -350,8 +354,7 @@ export function SourceRows({
             {phase.result.more
               ? `First ${ROW_LIMIT} rows as stored, not the latest`
               : `All ${phase.result.rows.length} ${phase.result.rows.length === 1 ? 'row' : 'rows'}`}
-            {' · '}
-            {phase.result.columns.length} columns
+            <ColumnsChoice columns={phase.result.columns} all={allColumns} onChange={setAllColumns} />
           </span>
           <span>
             {phase.result.database} · {formatSeconds(phase.result.elapsedMs)}
@@ -519,7 +522,24 @@ function SourcePicker({
   );
 }
 
-function RowsGrid({ result }: { result: RowsResult }) {
+/** "Model columns 89 | All 97" when the source has columns the model does not load; otherwise just the count. */
+function ColumnsChoice({ columns, all, onChange }: { columns: RowsColumn[]; all: boolean; onChange: (all: boolean) => void }) {
+  const mapped = columns.filter((column) => column.modelName).length;
+  if (!mapped || mapped === columns.length) return <> · {columns.length} columns</>;
+  return (
+    <fieldset className="rows-columns-choice">
+      <legend className="sr-only">Columns to show</legend>
+      <button type="button" aria-pressed={!all} onClick={() => onChange(false)} title="Only the columns the model loads">
+        Model columns <b>{mapped}</b>
+      </button>
+      <button type="button" aria-pressed={all} onClick={() => onChange(true)} title="Every column the source has">
+        All <b>{columns.length}</b>
+      </button>
+    </fieldset>
+  );
+}
+
+function RowsGrid({ result, visible }: { result: RowsResult; visible: number[] }) {
   const [sort, setSort] = useState<RowSort>(null);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const numeric = useMemo(() => result.columns.map((column) => isNumericType(column.type)), [result.columns]);
@@ -538,7 +558,7 @@ function RowsGrid({ result }: { result: RowsResult }) {
             <th className="rows-number" scope="col">
               <span className="sr-only">Row</span>
             </th>
-            {result.columns.map((column, index) => (
+            {visible.map((index) => [result.columns[index], index] as const).map(([column, index]) => (
               <th
                 key={`${column.name}:${index}`}
                 scope="col"
@@ -562,7 +582,8 @@ function RowsGrid({ result }: { result: RowsResult }) {
               <th className="rows-number" scope="row">
                 {number}
               </th>
-              {row.map((value, index) => {
+              {visible.map((index) => {
+                const value = row[index];
                 const key = `${number}:${index}`;
                 if (value === null)
                   return (

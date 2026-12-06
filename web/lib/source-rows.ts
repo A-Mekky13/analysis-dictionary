@@ -162,6 +162,15 @@ export function partitionRuns(partitions: RowsPartition[]): PartitionRun[] {
   return runs.map(({ first, last, count, rows }) => ({ first, last, count, rows }));
 }
 
+/** Which columns the grid shows, by their place in the result: by default only those the model loads; all of them
+ *  when asked, or when none map (an older snapshot without source columns, so nothing could be told apart). */
+export function shownColumns(columns: RowsColumn[], all: boolean): number[] {
+  const every = columns.map((_, index) => index);
+  if (all) return every;
+  const mapped = every.filter((index) => columns[index].modelName);
+  return mapped.length ? mapped : every;
+}
+
 export const partitionCount = (sources: RowsSource[]) => sources.reduce((sum, source) => sum + source.partitions.length, 0);
 
 const OBJECT_NAME = /\b[A-Za-z_][\w$#@]*(?:\.[A-Za-z_][\w$#@]*)+/g;
