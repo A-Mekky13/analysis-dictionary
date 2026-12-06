@@ -33,7 +33,7 @@ type Phase =
   | { kind: 'loading'; seconds: number }
   | { kind: 'done'; result: RowsResult }
   | { kind: 'problem'; problem: RowsProblem }
-  | { kind: 'stopped'; unanswered?: number };
+  | { kind: 'stopped' };
 
 export type SourceRowsTarget = {
   model: string;
@@ -45,10 +45,9 @@ export type SourceRowsTarget = {
   expressionPath?: string | null;
 };
 
-/** A query first runs for a minute; then the window asks before letting it go on, up to the helper's
- *  5-minute cap. Left unanswered, the question stops the query, so a forgotten window does not keep DWH busy. */
+/** After a minute the window points out that the query is slow and offers to stop it. Left alone, the query
+ *  carries on to the helper's 5-minute cap. */
 const ASK_AFTER = 60;
-const ANSWER_WITHIN = 30;
 const LONG_CELL = 48;
 const RUN_LIMIT = 3;
 /** Sources with this many partitions or fewer list them all; bigger ones show ranges first. */
@@ -115,18 +114,7 @@ export function SourceRows({
     running.current = current;
     const startedAt = joined?.started ?? Date.now();
     onScreen.current = { run, started: startedAt };
-    const tick = () => {
-      const seconds = Math.floor((Date.now() - startedAt) / 1000);
-      if (seconds >= ASK_AFTER + ANSWER_WITHIN && !confirmed.current && running.current === current) {
-        clearInterval(ticker);
-        running.current = null;
-        controller.abort();
-        cancelSourceRows(run);
-        setSettled({ key: requestKey, phase: { kind: 'stopped', unanswered: seconds } });
-        return;
-      }
-      setElapsed({ key: requestKey, seconds });
-    };
+    const tick = () => setElapsed({ key: requestKey, seconds: Math.floor((Date.now() - startedAt) / 1000) });
     const ticker = setInterval(tick, 500);
     // A handed-over run is already some way in: show its time straight away, not from zero.
     const firstTick = setTimeout(tick, 0);
@@ -173,10 +161,9 @@ export function SourceRows({
     confirmed.current = true;
     setConfirmedKey(requestKey);
   };
-  /** Runs the query again; `patient` answers the minute's question up front. */
-  const again = (patient = false) => {
-    confirmed.current = patient;
-    setConfirmedKey(patient ? keyFor(attempt + 1) : '');
+  const again = () => {
+    confirmed.current = false;
+    setConfirmedKey('');
     setAttempt((value) => value + 1);
   };
   const choose = (name: string) => {
@@ -306,17 +293,17 @@ export function SourceRows({
             <span className="rows-running">
               <i className="rows-spinner" aria-hidden="true" />
               Querying {shownSource ?? 'the source'}
-              <em>{formatElapsed(phase.seconds)}{waiting ? ' of up to 5 min' : ''}</em>
+              <em>{formatElapsed(phase.seconds)}{phase.seconds >= ASK_AFTER ? ' of up to 5 min' : ''}</em>
             </span>
             {phase.seconds >= ASK_AFTER && !waiting ? (
               <div className="rows-ask" role="alert">
                 <p>
-                  Still running after a minute; <Named text={shownSource ?? 'the source'} /> may be a heavy view. It stops in {Math.max(0, ASK_AFTER + ANSWER_WITHIN - phase.seconds)} s unless you
-                  keep waiting.
+                  Still running after a minute; <Named text={shownSource ?? 'the source'} /> may be a heavy view. It keeps going for up to
+                  5 minutes unless you stop it.
                 </p>
                 <div>
                   <button type="button" className="primary" onClick={keepWaiting}>
-                    Keep waiting (up to 5 min)
+                    Keep waiting
                   </button>
                   <button type="button" onClick={stop}>
                     Stop
@@ -331,15 +318,9 @@ export function SourceRows({
           </Notice>
         )}
         {phase.kind === 'stopped' && (
-          <Notice
-            message={
-              phase.unanswered
-                ? `Stopped after ${formatElapsed(phase.unanswered)} with no answer. Nothing is left running on the server.`
-                : 'Stopped. Nothing is left running on the server.'
-            }
-          >
-            <button type="button" onClick={() => again(!!phase.unanswered)}>
-              <RotateCw size={13} /> {phase.unanswered ? 'Run again (up to 5 min)' : 'Run again'}
+          <Notice message="Stopped. Nothing is left running on the server.">
+            <button type="button" onClick={again}>
+              <RotateCw size={13} /> Run again
             </button>
           </Notice>
         )}

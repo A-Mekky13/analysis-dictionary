@@ -28,8 +28,8 @@ app.Use(async (context, next) =>
 
 // Queries by the id the site gives each run. A run outlives the request that started it, so the window's
 // "open in a new tab" picks up a running or just-finished query instead of starting it again; closing the window
-// stops it at once. Answers are kept in memory for 5 minutes at most.
-var runs = new RunRegistry<IResult>(orphanGrace: TimeSpan.FromSeconds(15), keepFinished: TimeSpan.FromMinutes(5));
+// stops it at once. Answers are kept in memory for 15 minutes at most.
+var runs = new RunRegistry<IResult>(orphanGrace: TimeSpan.FromSeconds(15), keepFinished: TimeSpan.FromMinutes(15));
 var runId = new Regex("^[A-Za-z0-9-]{8,64}$", RegexOptions.Compiled);
 
 app.MapPost("/cancel", (string run) =>
@@ -40,7 +40,7 @@ app.MapPost("/cancel", (string run) =>
 
 app.MapGet("/health", () => Results.Json(new { ok = settings.Ready, database = settings.Database is null ? null : "configured" }));
 
-// wait=long gives a slow source up to 5 minutes instead of 1; the site asks the user at the minute.
+// wait=long gives a slow source up to 5 minutes instead of 1; at the minute the site offers to stop it.
 app.MapGet("/rows", async (string model, string table, string? source, string? wait, string? run, CancellationToken aborted) =>
 {
     var waitLong = string.Equals(wait, "long", StringComparison.OrdinalIgnoreCase);
