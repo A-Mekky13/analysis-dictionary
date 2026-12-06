@@ -54,6 +54,11 @@ Check(SourcePlan.Plan("derived", null, "DWH", Copy) is { Sql: null, RefusalCode:
 Check(SourcePlan.Plan("loop", null, "DWH", Copy).Sql is null, "copy loops end without a query");
 Check(SourcePlan.Plan("gone", null, "DWH", Copy) is { RefusalCode: "missing" }, "a missing table is reported");
 
+// A missing object inside a view is told apart from a missing source.
+Check(SourcePlan.MissingObject("Invalid object name 'OPD_STG_DB.SMH.FactTempClinic'.\nCould not use view") == "OPD_STG_DB.SMH.FactTempClinic" && SourcePlan.MissingObject("Login failed") is null, "the missing object is read from SQL Server's message");
+Check(SourcePlan.SameObject("dax.FactBilling", "DAX.FactBilling") && SourcePlan.SameObject("[dbo].[X]", "dbo.X") && SourcePlan.SameObject("DWH.dbo.X", "dbo.X"), "the source's own name counts as the source missing");
+Check(!SourcePlan.SameObject("OPD_STG_DB.SMH.FactTempClinic", "OPDDAX.FactTemporaryClinics_N") && !SourcePlan.SameObject("other.X", "dbo.X"), "another object counts as the source being broken");
+
 // Only snapshot files can be read, never an arbitrary path.
 var root = Path.Combine(Path.GetTempPath(), $"rows-check-{Guid.NewGuid():N}");
 Check(SourcePlan.ReadData(root, "../secrets.json") is null && SourcePlan.ReadData(root, "snapshots/x/models/y/graph.json") is null && SourcePlan.ReadData(root, "C:/Windows/win.ini") is null, "data paths outside the snapshot shape are refused");
@@ -61,6 +66,64 @@ Check(SourcePlan.ReadData(root, "../secrets.json") is null && SourcePlan.ReadDat
 Check(RowsReader.Format(new DateTime(2026, 11, 1)) == "2026-11-01" && RowsReader.Format(new DateTime(2026, 11, 1, 8, 5, 3, 120)) == "2026-11-01 08:05:03.120", "dates are shown as stored, in ISO order");
 Check(RowsReader.Format(1250.5m) == "1250.5" && RowsReader.Format(true) == "1" && RowsReader.Format(new byte[40]).EndsWith("…"), "numbers, flags and binary are shown plainly");
 Check(RowsReader.Format(new string('x', 3000)).Length == RowsReader.MaxCellLength + 1, "very long text is cut");
+
+// Runs outlive the request that started them, so a new tab can take one over.
+{
+    var registry = new RunRegistry<string>(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(600));
+    var starts = 0;
+    var release = new TaskCompletionSource();
+    async Task<string> Slow(CancellationToken stop)
+    {
+        Interlocked.Increment(ref starts);
+        await release.Task.WaitAsync(stop);
+        return "rows";
+    }
+    // The window starts a run, then hands it to a new tab (its own request is cut off, no cancel is sent).
+    using (var first = new CancellationTokenSource())
+    {
+        var window = registry.Attach("run-aaaaaaaa", "M|T", Slow, first.Token);
+        await Task.Delay(50);
+        first.Cancel();
+        var windowCut = false;
+        try { await window; } catch (OperationCanceledException) { windowCut = true; }
+        var tab = registry.Attach("run-aaaaaaaa", "M|T", Slow, CancellationToken.None);
+        await Task.Delay(100);
+        release.SetResult();
+        Check(windowCut && await tab == "rows" && starts == 1, "a new tab takes over a running query without starting it again");
+    }
+    Check(await registry.Attach("run-aaaaaaaa", "M|T", Slow, CancellationToken.None) == "rows" && starts == 1, "a finished answer is handed to a new tab as it is");
+    Check(await registry.Attach("run-aaaaaaaa", "M|OTHER", _ => Task.FromResult("other"), CancellationToken.None) == "other", "a run is never joined from another table");
+    await Task.Delay(800);
+    Check(!registry.Has("run-aaaaaaaa"), "finished answers are dropped after a while");
+
+    // Nobody picks it up: stopped after the grace period.
+    var stopped = new TaskCompletionSource<bool>();
+    async Task<string> Hangs(CancellationToken stop)
+    {
+        try { await Task.Delay(Timeout.Infinite, stop); } catch (OperationCanceledException) { stopped.TrySetResult(true); }
+        return "stopped";
+    }
+    using (var gone = new CancellationTokenSource())
+    {
+        var orphan = registry.Attach("run-bbbbbbbb", "M|T", Hangs, gone.Token);
+        await Task.Delay(50);
+        gone.Cancel();
+        try { await orphan; } catch (OperationCanceledException) { }
+        Check(!stopped.Task.IsCompleted, "a run waits a moment for a new tab before it is stopped");
+        Check(await stopped.Task.WaitAsync(TimeSpan.FromSeconds(2)), "a run nobody waits for is stopped");
+    }
+
+    // Closing the window stops the run at once.
+    var cancelled = new TaskCompletionSource<bool>();
+    var waiting = registry.Attach("run-cccccccc", "M|T", async stop =>
+    {
+        try { await Task.Delay(Timeout.Infinite, stop); } catch (OperationCanceledException) { cancelled.TrySetResult(true); }
+        return "stopped";
+    }, CancellationToken.None);
+    await Task.Delay(50);
+    registry.Cancel("run-cccccccc");
+    Check(await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(1)) && await waiting == "stopped" && !registry.Has("run-cccccccc"), "cancel stops a run straight away");
+}
 
 Console.WriteLine(failures == 0 ? "All rows helper checks passed." : $"{failures} check(s) failed.");
 return failures == 0 ? 0 : 1;

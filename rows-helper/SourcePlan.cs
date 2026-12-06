@@ -5,7 +5,8 @@ namespace AnalysisDictionary.RowsHelper;
 
 /// <summary>One DWH source of a table and the partitions that read from it.</summary>
 public sealed record SourceOption(string ObjectName, string Kind, string? Database, IReadOnlyList<PartitionRef> Partitions, DateTimeOffset? LatestProcessedAt);
-public sealed record PartitionRef(string Name, long? RowCount, DateTimeOffset? ProcessedAt, string? Query);
+/// <summary>A partition reading from a source; <c>Index</c> is its place in the table's own partition order.</summary>
+public sealed record PartitionRef(string Name, long? RowCount, DateTimeOffset? ProcessedAt, string? Query, int Index);
 
 /// <summary>What to run for a request, or why nothing can be run.</summary>
 public sealed record QueryPlan(string? Sql, string? Refusal, string? RefusalCode, SourceOption? Source, IReadOnlyList<SourceOption> Options,
@@ -74,8 +75,8 @@ public static class SourcePlan
         {
             var kind = table.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object ? Text(source, "kind") : null;
             return kind == "CALCULATED"
-                ? new QueryPlan(null, "This table is computed inside the model, so it has no DWH source to query.", "derived", null, options, chain, modelNames)
-                : Refuse("No DWH source is recorded for this table.", "no-source", chain);
+                ? new QueryPlan(null, "This table is computed inside the model from other tables, so it has no source of its own to query.", "derived", null, options, chain, modelNames)
+                : Refuse("No source is recorded for this table.", "no-source", chain);
         }
 
         var option = chosenSource is null
@@ -106,14 +107,16 @@ public static class SourcePlan
     {
         if (!table.TryGetProperty("partitions", out var partitions)) return [];
         var grouped = new Dictionary<string, (string Kind, string? Database, List<PartitionRef> Parts)>(StringComparer.OrdinalIgnoreCase);
+        var index = -1;
         foreach (var partition in partitions.EnumerateArray())
         {
+            index++;
             if (!partition.TryGetProperty("source", out var source) || source.ValueKind != JsonValueKind.Object) continue;
             var objectName = Text(source, "objectName");
             var kind = Text(source, "kind");
             if (objectName is null || kind is null || kind == "CALCULATED") continue;
             if (!grouped.TryGetValue(objectName, out var entry)) grouped[objectName] = entry = (kind, Text(source, "database"), []);
-            entry.Parts.Add(new PartitionRef(Text(partition, "name") ?? "", Number(partition, "rowCount"), Time(partition, "processedAt"), Text(source, "query")));
+            entry.Parts.Add(new PartitionRef(Text(partition, "name") ?? "", Number(partition, "rowCount"), Time(partition, "processedAt"), Text(source, "query"), index));
         }
         return grouped
             .Select(pair => new SourceOption(pair.Key, pair.Value.Kind, pair.Value.Database, pair.Value.Parts, pair.Value.Parts.Max(part => part.ProcessedAt)))
@@ -135,6 +138,22 @@ public static class SourcePlan
         }
         if (parts.Length != 2) return null;
         return $"SELECT TOP ({RowLimit + 1}) * FROM {Quote(parts[0])}.{Quote(parts[1])}";
+    }
+
+    private static readonly Regex InvalidObject = new(@"Invalid object name '(?<name>[^']+)'", RegexOptions.Compiled);
+
+    /// <summary>The object SQL Server could not find, from its "Invalid object name" message.</summary>
+    public static string? MissingObject(string message) => InvalidObject.Match(message) is { Success: true } match ? match.Groups["name"].Value : null;
+
+    /// <summary>Whether two names point at the same object, ignoring brackets, case and a leading database or "dbo".</summary>
+    public static bool SameObject(string reported, string source)
+    {
+        static string[] Parts(string name) => name.Replace("[", "").Replace("]", "").Split('.');
+        var left = Parts(reported);
+        var right = Parts(source);
+        var length = Math.Min(left.Length, right.Length);
+        if (length == 1 && left.Length != right.Length) return false;
+        return left[^length..].SequenceEqual(right[^length..], StringComparer.OrdinalIgnoreCase);
     }
 
     public static string Quote(string name) => $"[{name.Replace("]", "]]", StringComparison.Ordinal)}]";

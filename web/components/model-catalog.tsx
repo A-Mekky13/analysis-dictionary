@@ -28,6 +28,7 @@ import {
   Maximize2,
   Orbit,
   Search,
+  Table2,
   X,
 } from 'lucide-react';
 import {
@@ -68,6 +69,8 @@ import { isColumnNode, lineageNodeId } from '@/lib/measure-lineage';
 import { readLineageLink, writeLineageLink } from '@/lib/lineage-link';
 import { ChangesPanel } from '@/components/changes-panel';
 import { readLabs } from '@/lib/labs';
+import { SourceRows, type SourceRowsTarget } from '@/components/source-rows';
+import { sourceRowsAvailable } from '@/lib/source-rows';
 import { CHANGE_WINDOWS, changedFields, changeKey, changesInWindow, describeChangeCount, type ChangeWindow } from '@/lib/model-changes';
 import {
   clampVirtualScroll,
@@ -315,6 +318,16 @@ export function ModelCatalog() {
   const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [dataMode, setDataMode] = useState<'extracted' | 'sample'>('extracted');
   const [toast, setToast] = useState('');
+  // One source rows window at a time; opening another replaces it. Offered only where the rows helper runs.
+  const [rowsTarget, setRowsTarget] = useState<SourceRowsTarget | null>(null);
+  const [rowsAvailable, setRowsAvailable] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void sourceRowsAvailable().then((available) => live && setRowsAvailable(available));
+    return () => {
+      live = false;
+    };
+  }, []);
   const [copiedLabel, setCopiedLabel] = useState('');
   useEffect(() => { if (!copiedLabel) return; const timer = setTimeout(() => setCopiedLabel(''), 1400); return () => clearTimeout(timer); }, [copiedLabel]);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -1055,6 +1068,25 @@ export function ModelCatalog() {
       setPartitionDirection(sort === 'name' ? 'asc' : 'desc');
     }
   };
+  // Calculation groups and tables without a recorded source have nothing to query; calculated tables do
+  // (a copy shows its original's source, a derived one its DAX), so the window decides for those.
+  const rowsReason: { ok: true } | { ok: false; why: string } =
+    selectedDetail?.sourceKind === 'CALCULATION GROUP' || selectedTable?.kind === 'calculationGroup'
+      ? { ok: false, why: 'A calculation group has no rows of its own' }
+      : !isCalculatedTable && !selectedDetail?.sourceObject
+        ? { ok: false, why: 'No source is recorded for this table' }
+        : { ok: true };
+  const openSourceRows = () => {
+    if (!selectedDetail || !rowsReason.ok) return;
+    setRowsTarget({
+      model: activeModel.id,
+      modelName: activeModel.name,
+      table: selectedDetail.id,
+      tableName: selectedDetail.name,
+      sourceHint: isCalculatedTable ? null : selectedDetail.sourceObject,
+      expressionPath: selectedDetail.calculatedExpressionPath,
+    });
+  };
   const fitView = () => graphRef.current?.fitView();
   const clearSelection = (historyMode: HistoryMode = 'push') => {
     selectedIdRef.current = '';
@@ -1457,6 +1489,19 @@ export function ModelCatalog() {
                     <CopyFeedback copied={copiedLabel === 'Source name'} />
                   </button>
                 )}
+                {rowsAvailable && dataMode === 'extracted' && (
+                  <button
+                    type="button"
+                    className="source-rows-open"
+                    disabled={!rowsReason.ok}
+                    title={rowsReason.ok ? 'Show the first rows of this table’s source' : rowsReason.why}
+                    aria-pressed={rowsTarget?.model === activeModel.id && rowsTarget.table === selectedDetail.id}
+                    onClick={openSourceRows}
+                  >
+                    <Table2 size={12} />
+                    Rows
+                  </button>
+                )}
               </p>
               <div
                 className={`metric-grid ${selectedDetail.rowCount === null ? 'single-metric' : ''}`}
@@ -1726,6 +1771,23 @@ export function ModelCatalog() {
             </div>
           )}
         </aside>
+      )}
+      {rowsTarget && (
+        // Kept while another view is shown, so a running query is not lost; closing it stops the query.
+        <div className="source-rows-host" hidden={lineageView}>
+          <SourceRows
+            key={`${rowsTarget.model}:${rowsTarget.table}`}
+            target={rowsTarget}
+            variant="window"
+            otherModel={rowsTarget.model !== activeModel.id}
+            onSelectTable={() =>
+              rowsTarget.model === activeModel.id
+                ? selectTable(rowsTarget.table)
+                : void selectModel(rowsTarget.model, { tableId: rowsTarget.table })
+            }
+            onClose={() => setRowsTarget(null)}
+          />
+        </div>
       )}
       {lineageTarget && (
         <div className="lineage-host" hidden={!lineageView}>

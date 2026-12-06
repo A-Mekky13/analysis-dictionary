@@ -177,3 +177,17 @@ test('outside arc is continuous and finite for exactly opposite and central sele
     }
   }
 });
+
+test('a covered bottom band lifts the framed points into the middle of the visible part', async () => {
+  const { Quaternion, Vector3, MathUtils } = await import('three');
+  const points = [new Vector3(-20, -10, 0), new Vector3(20, 10, 0)];
+  const plain = fitNeighborhood(points, new Quaternion(), 50, 1000, 800);
+  const covered = fitNeighborhood(points, new Quaternion(), 50, 1000, 800, 300);
+  assert.deepEqual(fitNeighborhood(points, new Quaternion(), 50, 1000, 800, 0), plain);
+  // Project the points' centre (0,0,0) with the camera looking down -z from the fit.
+  const distance = covered.position.z - covered.center.z;
+  const tan = Math.tan(MathUtils.degToRad(25));
+  const screenY = 400 - ((0 - covered.center.y) / (distance * tan)) * 400;
+  assert.ok(Math.abs(screenY - 250) < 0.5, `centre lands at ${screenY}px, the middle of the 500px left visible`);
+  assert.ok(distance >= plain.position.z - plain.center.z, 'a smaller band never frames closer');
+});

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AnalysisDictionary.RowsHelper;
 using Microsoft.Data.SqlClient;
 
@@ -25,10 +26,38 @@ app.Use(async (context, next) =>
     await next();
 });
 
+// Queries by the id the site gives each run. A run outlives the request that started it, so the window's
+// "open in a new tab" picks up a running or just-finished query instead of starting it again; closing the window
+// stops it at once. Answers are kept in memory for 5 minutes at most.
+var runs = new RunRegistry<IResult>(orphanGrace: TimeSpan.FromSeconds(15), keepFinished: TimeSpan.FromMinutes(5));
+var runId = new Regex("^[A-Za-z0-9-]{8,64}$", RegexOptions.Compiled);
+
+app.MapPost("/cancel", (string run) =>
+{
+    runs.Cancel(run);
+    return Results.NoContent();
+});
+
 app.MapGet("/health", () => Results.Json(new { ok = settings.Ready, database = settings.Database is null ? null : "configured" }));
 
-// wait=long gives a slow source up to 90 seconds instead of 15; the site offers it only after a timeout.
-app.MapGet("/rows", async (string model, string table, string? source, string? wait, CancellationToken cancel) =>
+// wait=long gives a slow source up to 5 minutes instead of 1; the site asks the user at the minute.
+app.MapGet("/rows", async (string model, string table, string? source, string? wait, string? run, CancellationToken aborted) =>
+{
+    var waitLong = string.Equals(wait, "long", StringComparison.OrdinalIgnoreCase);
+    var id = run is not null && runId.IsMatch(run) ? run : null;
+    try
+    {
+        // A run is only joined by a request for the same table and source.
+        return await runs.Attach(id, string.Join('\u001f', model, table, source, waitLong), cancel => Query(model, table, source, waitLong, cancel), aborted);
+    }
+    catch (OperationCanceledException) when (aborted.IsCancellationRequested)
+    {
+        // This tab stopped waiting; the run itself may carry on for another tab.
+        return Results.StatusCode(499);
+    }
+});
+
+async Task<IResult> Query(string model, string table, string? source, bool waitLong, CancellationToken cancel)
 {
     if (!settings.Ready) return Problem(503, "not-configured", "The DWH connection is not set up on this machine.");
     var paths = SourcePlan.DetailPaths(settings.DataRoot, model);
@@ -44,10 +73,9 @@ app.MapGet("/rows", async (string model, string table, string? source, string? w
             return document.RootElement;
         }
         var plan = SourcePlan.Plan(table, source, settings.Database!, Load, settings.OtherDatabases);
-        var sources = plan.Options.Select(option => new { name = option.ObjectName, kind = option.Kind, partitions = option.Partitions.Select(part => new { name = part.Name, rows = part.RowCount, processedAt = part.ProcessedAt }) });
+        var sources = plan.Options.Select(option => new { name = option.ObjectName, kind = option.Kind, partitions = option.Partitions.Select(part => new { name = part.Name, rows = part.RowCount, processedAt = part.ProcessedAt, index = part.Index }) });
         if (plan.Sql is null)
             return Results.Json(new { code = plan.RefusalCode, message = plan.Refusal, chain = plan.CopyChain, source = plan.Source?.ObjectName, sources }, statusCode: 422);
-        var waitLong = string.Equals(wait, "long", StringComparison.OrdinalIgnoreCase);
         try
         {
             var result = await RowsReader.ReadAsync(settings.ConnectionStringFor(plan.Database!), plan.Sql, plan.ModelNames,
@@ -66,8 +94,9 @@ app.MapGet("/rows", async (string model, string table, string? source, string? w
                 elapsedMs = result.ElapsedMs,
             });
         }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        catch (Exception exception) when (cancel.IsCancellationRequested && exception is OperationCanceledException or SqlException)
         {
+            // Stopped by the site (the window closed): SqlClient reports a cancelled command as a SqlException.
             return Results.StatusCode(499);
         }
         catch (SqlException exception) when (exception.Number == -2)
@@ -76,14 +105,18 @@ app.MapGet("/rows", async (string model, string table, string? source, string? w
             {
                 code = "timeout",
                 message = waitLong
-                    ? $"{plan.Source!.ObjectName} took longer than {RowsReader.LongTimeoutSeconds} seconds."
-                    : $"{plan.Source!.ObjectName} took longer than {RowsReader.TimeoutSeconds} seconds; it may be a heavy view.",
+                    ? $"{plan.Source!.ObjectName} took longer than {Duration(RowsReader.LongTimeoutSeconds)}."
+                    : $"{plan.Source!.ObjectName} took longer than {Duration(RowsReader.TimeoutSeconds)}; it may be a heavy view.",
                 canWaitLonger = !waitLong,
             }, statusCode: 504);
         }
         catch (SqlException exception) when (exception.Number == 208)
         {
-            return Problem(404, "source-missing", $"{plan.Source!.ObjectName} was not found in {plan.Database}; the model may point to an old name.");
+            // The same error means "the source is gone" and "the source (a view) reads something that is gone".
+            var missing = SourcePlan.MissingObject(exception.Message);
+            return missing is not null && !SourcePlan.SameObject(missing, plan.Source!.ObjectName)
+                ? Problem(424, "source-broken", $"{plan.Source.ObjectName} is in {plan.Database} but cannot run: it reads {missing}, which no longer exists.")
+                : Problem(404, "source-missing", $"{plan.Source!.ObjectName} was not found in {plan.Database}; the model may point to an old name.");
         }
         catch (SqlException exception) when (exception.Number is 18456 or 4060)
         {
@@ -99,9 +132,11 @@ app.MapGet("/rows", async (string model, string table, string? source, string? w
     {
         foreach (var document in details.Values) document.Dispose();
     }
-});
+}
 
 app.Run();
+
+static string Duration(int seconds) => seconds % 60 == 0 ? (seconds == 60 ? "a minute" : $"{seconds / 60} minutes") : $"{seconds} seconds";
 
 static IResult Problem(int status, string code, string message) => Results.Json(new { code, message }, statusCode: status);
 

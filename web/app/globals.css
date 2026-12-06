@@ -1759,3 +1759,32 @@ button.change-main:hover strong {
 .catalog-recovery { max-width: 540px; margin: 15vh auto; padding: 24px; }
 .catalog-recovery h1 { font-size: 22px; }
 .catalog-recovery button { margin-top: 16px; padding: 10px 16px; border: 1px solid #aaa; border-radius: 8px; }
+
+.source-rows-open {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #d1d0cb;
+  border-radius: 5px;
+  padding: 3px 7px;
+  color: #55544f;
+  background: transparent;
+  font: 9px var(--font-geist-mono), monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.source-rows-open:hover:not(:disabled) {
+  border-color: #7d7c76;
+  color: #1f1f1d;
+}
+.source-rows-open[aria-pressed='true'] {
+  border-color: #30302a;
+  color: #fafaf7;
+  background: #30302a;
+}
+.source-rows-open:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

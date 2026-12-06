@@ -10,9 +10,9 @@ public sealed record RowsResult(IReadOnlyList<RowsColumn> Columns, IReadOnlyList
 /// <summary>Runs one planned query on DWH and hands back at most 200 rows as text. The rows are never kept.</summary>
 public static class RowsReader
 {
-    public const int TimeoutSeconds = 15;
+    public const int TimeoutSeconds = 60;
     /// <summary>For a slow view, asked for only after the normal wait ran out.</summary>
-    public const int LongTimeoutSeconds = 90;
+    public const int LongTimeoutSeconds = 300;
     /// <summary>Longer values are cut: a sample is for looking, not for copying whole documents out.</summary>
     public const int MaxCellLength = 2000;
 
