@@ -137,6 +137,28 @@
   text-transform: uppercase;
   cursor: pointer;
 }
+.rows-copy-sql {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  border: 1px solid #cecdc7;
+  border-radius: 16px;
+  padding: 0 12px;
+  color: #4e4d49;
+  background: transparent;
+  font:
+    10px var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rows-copy-sql:hover {
+  border-color: #8d8c86;
+  color: var(--ink);
+}
 .rows-sources-toggle:hover,
 .rows-sources-toggle[aria-expanded='true'] {
   border-color: #8d8c86;

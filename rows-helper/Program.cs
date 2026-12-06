@@ -88,6 +88,7 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
                 chain = plan.CopyChain,
                 sources,
                 sql = plan.Sql,
+                copySql = plan.CopySql,
                 columns = result.Columns.Select(column => new { name = column.Name, type = column.Type, modelName = column.ModelName }),
                 rows = result.Rows,
                 more = result.More,
@@ -108,6 +109,7 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
                     ? $"{plan.Source!.ObjectName} took longer than {Duration(RowsReader.LongTimeoutSeconds)}."
                     : $"{plan.Source!.ObjectName} took longer than {Duration(RowsReader.TimeoutSeconds)}; it may be a heavy view.",
                 canWaitLonger = !waitLong,
+                copySql = plan.CopySql,
             }, statusCode: 504);
         }
         catch (SqlException exception) when (exception.Number == 208)
@@ -115,8 +117,8 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
             // The same error means "the source is gone" and "the source (a view) reads something that is gone".
             var missing = SourcePlan.MissingObject(exception.Message);
             return missing is not null && !SourcePlan.SameObject(missing, plan.Source!.ObjectName)
-                ? Problem(424, "source-broken", $"{plan.Source.ObjectName} is in {plan.Database} but cannot run: it reads {missing}, which no longer exists.")
-                : Problem(404, "source-missing", $"{plan.Source!.ObjectName} was not found in {plan.Database}; the model may point to an old name.");
+                ? Problem(424, "source-broken", $"{plan.Source.ObjectName} is in {plan.Database} but cannot run: it reads {missing}, which no longer exists.", plan.CopySql)
+                : Problem(404, "source-missing", $"{plan.Source!.ObjectName} was not found in {plan.Database}; the model may point to an old name.", plan.CopySql);
         }
         catch (SqlException exception) when (exception.Number is 18456 or 4060)
         {
@@ -125,7 +127,7 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
         catch (SqlException exception)
         {
             app.Logger.LogWarning("DWH query failed with SQL error {Number}", exception.Number);
-            return Problem(502, "unreachable", "DWH could not answer right now.");
+            return Problem(502, "unreachable", "DWH could not answer right now.", plan.CopySql);
         }
     }
     finally
@@ -138,7 +140,9 @@ app.Run();
 
 static string Duration(int seconds) => seconds % 60 == 0 ? (seconds == 60 ? "a minute" : $"{seconds / 60} minutes") : $"{seconds} seconds";
 
-static IResult Problem(int status, string code, string message) => Results.Json(new { code, message }, statusCode: status);
+// copySql: the query to try in SSMS, when there is one (a timeout or a broken view is exactly when it helps).
+static IResult Problem(int status, string code, string message, string? copySql = null) =>
+    copySql is null ? Results.Json(new { code, message }, statusCode: status) : Results.Json(new { code, message, copySql }, statusCode: status);
 
 internal sealed record Settings(string? Server, string? Database, string DataRoot, string Url, bool Encrypt, string? User, IReadOnlyList<string> OtherDatabases)
 {

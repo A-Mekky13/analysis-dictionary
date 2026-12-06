@@ -23,6 +23,7 @@ var options = SourcePlan.Options(multi);
 Check(options.Count == 2 && options[0].ObjectName == "dbo.FactBilling_Final" && options[1].Partitions.Count == 2, "sources are grouped, the most recently processed first");
 var plan = SourcePlan.Plan("t", null, "DWH", id => id == "t" ? multi : null);
 Check(plan.Sql == "SELECT TOP (201) * FROM [dbo].[FactBilling_Final]" && plan.ModelNames["NetAmount"] == "Net Amount" && plan.ModelNames.Count == 1, "the default source is queried and model names are mapped by source column");
+Check(plan.CopySql == "USE [DWH];\n\nSELECT TOP (200) * FROM [dbo].[FactBilling_Final];", "the query to copy names its database and asks for the 200 rows shown");
 Check(SourcePlan.Plan("t", "DAX.FACTBILLING", "DWH", _ => multi).Sql == "SELECT TOP (201) * FROM [dax].[FactBilling]", "a chosen source is matched by name");
 Check(SourcePlan.Plan("t", "dbo.Other; DROP TABLE x", "DWH", _ => multi) is { Sql: null, RefusalCode: "unknown-source" }, "a source that is not the table's own is refused");
 
@@ -38,6 +39,8 @@ var sql = Json("""
   {"name":"2026","processedAt":"2026-01-01T00:00:00Z","source":{"objectName":"AVAYA.vwFactAgent","kind":"SQL QUERY","query":"SELECT * FROM AVAYA.vwFactAgent WHERE y=2026"}}]}
 """);
 Check(SourcePlan.Plan("t", null, "DWH", _ => sql).Sql == "SELECT * FROM AVAYA.vwFactAgent WHERE y=2026", "a SQL-query table runs its latest partition's own query");
+Check(SourcePlan.Plan("t", null, "DWH", _ => sql).CopySql == "USE [DWH];\n\nSELECT * FROM AVAYA.vwFactAgent WHERE y=2026", "a SQL-query table copies its partition's query as it is");
+Check(SourcePlan.Plan("t", null, "DWH", _ => outside, ["STAGING"]).CopySql!.StartsWith("USE [STAGING];"), "the copied query uses the source's own database");
 
 var copies = new Dictionary<string, JsonElement> {
     ["order"] = Json("""{"name":"Dim Date - Order Date","copyOf":"service","source":{"kind":"CALCULATED"},"partitions":[{"name":"p","source":{"kind":"CALCULATED"}}]}"""),

@@ -10,7 +10,7 @@ public sealed record PartitionRef(string Name, long? RowCount, DateTimeOffset? P
 
 /// <summary>What to run for a request, or why nothing can be run.</summary>
 public sealed record QueryPlan(string? Sql, string? Refusal, string? RefusalCode, SourceOption? Source, IReadOnlyList<SourceOption> Options,
-    IReadOnlyList<string> CopyChain, IReadOnlyDictionary<string, string> ModelNames, string? Database = null);
+    IReadOnlyList<string> CopyChain, IReadOnlyDictionary<string, string> ModelNames, string? Database = null, string? CopySql = null);
 
 /// <summary>Works out, from the extractor's own files only, which source a table reads and the read-only query to
 /// run on it. Nothing a browser sends becomes SQL: it names a model, a table and (optionally) one of the table's
@@ -96,10 +96,11 @@ public static class SourcePlan
         var sql = option.Kind == "SQL QUERY"
             ? option.Partitions.OrderByDescending(partition => partition.ProcessedAt).Select(partition => partition.Query).FirstOrDefault(query => !string.IsNullOrWhiteSpace(query))
             : null;
+        var copy = sql is null ? ObjectQuery(option.ObjectName, target, RowLimit) + ";" : sql.Trim();
         sql ??= ObjectQuery(option.ObjectName, target);
         return sql is null
             ? new QueryPlan(null, "The source's name could not be read safely.", "bad-name", option, options, chain, modelNames)
-            : new QueryPlan(sql, null, null, option, options, chain, modelNames, target);
+            : new QueryPlan(sql, null, null, option, options, chain, modelNames, target, ForSsms(target, copy));
     }
 
     /// <summary>The table's sources, the one holding the most recently processed partition first.</summary>
@@ -125,9 +126,13 @@ public static class SourcePlan
             .ToArray();
     }
 
-    /// <summary>SELECT TOP (201) * from a schema.object (or database.schema.object in the same database): one row past the
-    /// limit, so the reader can tell whether there are more. Null when the name has an unexpected shape.</summary>
-    public static string? ObjectQuery(string objectName, string database)
+    /// <summary>The query to copy into SSMS: it names its database, then the same SELECT the window ran (200 rows, not
+    /// the extra one the window asks for), or a SQL-query partition's own query exactly as the model has it.</summary>
+    public static string ForSsms(string database, string query) => $"USE {Quote(database)};\n\n{query}";
+
+    /// <summary>SELECT TOP (n) * from a schema.object (or database.schema.object in the same database). The window asks
+    /// for one row past the limit, so the reader can tell whether there are more. Null when the name has an unexpected shape.</summary>
+    public static string? ObjectQuery(string objectName, string database, int top = RowLimit + 1)
     {
         var parts = objectName.Split('.');
         if (parts.Any(string.IsNullOrWhiteSpace)) return null;
@@ -137,7 +142,7 @@ public static class SourcePlan
             parts = parts[1..];
         }
         if (parts.Length != 2) return null;
-        return $"SELECT TOP ({RowLimit + 1}) * FROM {Quote(parts[0])}.{Quote(parts[1])}";
+        return $"SELECT TOP ({top}) * FROM {Quote(parts[0])}.{Quote(parts[1])}";
     }
 
     private static readonly Regex InvalidObject = new(@"Invalid object name '(?<name>[^']+)'", RegexOptions.Compiled);

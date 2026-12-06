@@ -623,6 +623,8 @@ export function ModelCatalog() {
     fieldName?: string,
     historyMode: HistoryMode = 'push',
   ) => {
+    // The source rows window belongs to its table: picking another one closes it (and stops its query).
+    if (rowsTarget && (rowsTarget.model !== activeModel.id || rowsTarget.table !== tableId)) setRowsTarget(null);
     if (query.trim())
       setRecentSearches((current) =>
         [
@@ -718,6 +720,7 @@ export function ModelCatalog() {
       keepQuery = false,
     }: { tableId?: string; historyMode?: HistoryMode; keepQuery?: boolean } = {},
   ) => {
+    if (rowsTarget && (rowsTarget.model !== id || rowsTarget.table !== tableId)) setRowsTarget(null);
     // Switching from inside Lineage stays in Lineage, on that model's starting page.
     setLineageTarget(lineageView ? { id: '', name: '' } : null);
     const option = modelOptions.find((item) => item.id === id);
@@ -1089,6 +1092,8 @@ export function ModelCatalog() {
   };
   const fitView = () => graphRef.current?.fitView();
   const clearSelection = (historyMode: HistoryMode = 'push') => {
+    // Closing the panel (or clicking empty graph space) closes the table's source rows too.
+    setRowsTarget(null);
     selectedIdRef.current = '';
     setSelectedId('');
     pendingRevealRef.current = undefined;
@@ -1772,19 +1777,17 @@ export function ModelCatalog() {
           )}
         </aside>
       )}
-      {rowsTarget && (
-        // Kept while another view is shown, so a running query is not lost; closing it stops the query.
+      {rowsTarget && rowsTarget.model === activeModel.id && rowsTarget.table === selectedId && (
+        // Shown only while its table is selected. Kept (hidden) while another view is shown, so a running
+        // query is not lost on the way there and back; closing it stops the query.
         <div className="source-rows-host" hidden={lineageView}>
           <SourceRows
             key={`${rowsTarget.model}:${rowsTarget.table}`}
             target={rowsTarget}
             variant="window"
-            otherModel={rowsTarget.model !== activeModel.id}
-            onSelectTable={() =>
-              rowsTarget.model === activeModel.id
-                ? selectTable(rowsTarget.table)
-                : void selectModel(rowsTarget.model, { tableId: rowsTarget.table })
-            }
+            // Its table is always the selected one; the title brings it back into view in the graph.
+            onSelectTable={() => graphRef.current?.focusNode(rowsTarget.table)}
+            selectLabel={`Show ${rowsTarget.tableName} in the graph`}
             onClose={() => setRowsTarget(null)}
           />
         </div>

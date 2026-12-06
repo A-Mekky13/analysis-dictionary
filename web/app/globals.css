@@ -478,7 +478,9 @@ button {
   color: #797873;
 }
 .source-line code {
-  flex: 1;
+  /* Only as wide as the name, so the copy button sits right beside it; long names still shorten. */
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: #4e4d49;
@@ -1763,6 +1765,8 @@ button.change-main:hover strong {
 .source-rows-open {
   display: inline-flex;
   flex: 0 0 auto;
+  /* Kept at the right edge, apart from the source name and its copy button. */
+  margin-left: auto;
   align-items: center;
   gap: 5px;
   border: 1px solid #d1d0cb;

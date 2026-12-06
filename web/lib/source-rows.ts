@@ -11,6 +11,8 @@ export type RowsResult = {
   chain: string[];
   sources: RowsSource[];
   sql: string;
+  /** The query to run in SSMS: its database, then the 200-row SELECT (or the partition's own query). */
+  copySql?: string;
   columns: RowsColumn[];
   rows: Array<Array<string | null>>;
   more: boolean;
@@ -24,6 +26,7 @@ export type RowsProblem = {
   source?: string | null;
   sources?: RowsSource[];
   canWaitLonger?: boolean;
+  copySql?: string;
 };
 export type RowsRequest = { model: string; table: string; source?: string | null; wait?: 'long'; run?: string };
 export type RowsOutcome = { ok: true; result: RowsResult } | { ok: false; problem: RowsProblem };

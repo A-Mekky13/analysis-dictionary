@@ -1,10 +1,11 @@
 'use client';
 
-import { ArrowDown, ArrowUp, ChevronDown, ExternalLink, RotateCw, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, ExternalLink, RotateCw, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DaxCode } from '@/components/dax-code';
 import { formatDax } from '@/lib/dax-format';
 import { CodeLoading } from '@/components/ui-motion';
+import { copyToClipboard } from '@/lib/clipboard';
 import { loadCalculatedExpression } from '@/lib/model-loader';
 import {
   cancelSourceRows,
@@ -61,6 +62,7 @@ export function SourceRows({
   initialSource = null,
   resume = null,
   onSelectTable,
+  selectLabel,
   onSourceChange,
   onClose,
 }: {
@@ -72,6 +74,8 @@ export function SourceRows({
   /** A run handed over from the window: joined instead of starting the query again. */
   resume?: RowsResume | null;
   onSelectTable?: () => void;
+  /** What clicking the table name does, for its tooltip. */
+  selectLabel?: string;
   onSourceChange?: (source: string | null) => void;
   onClose?: () => void;
 }) {
@@ -203,6 +207,7 @@ export function SourceRows({
     return () => root.removeEventListener('keydown', onKey);
   }, [variant]);
 
+  const copySql = phase.kind === 'done' ? phase.result.copySql : phase.kind === 'problem' ? phase.problem.copySql : undefined;
   const partitions = partitionCount(sources);
   const database = phase.kind === 'done' ? phase.result.database : null;
   const derived = phase.kind === 'problem' && phase.problem.code === 'derived';
@@ -210,7 +215,7 @@ export function SourceRows({
 
   const title = derived ? target.tableName : (shownSource ?? 'Source rows');
   const tableButton = onSelectTable ? (
-    <button type="button" className="rows-table-link" onClick={onSelectTable} title={`Select ${target.tableName}`}>
+    <button type="button" className="rows-table-link" onClick={onSelectTable} title={selectLabel ?? `Open ${target.tableName}`}>
       {target.tableName}
     </button>
   ) : (
@@ -240,6 +245,7 @@ export function SourceRows({
           </p>
         </div>
         <div className="rows-tools">
+          {copySql && <CopySql sql={copySql} />}
           {sources.length > 1 && (
             <button
               type="button"
@@ -372,6 +378,27 @@ export function SourceRows({
         </footer>
       )}
     </section>
+  );
+}
+
+/** Copies the source's query, ready to run and adjust in SSMS. */
+function CopySql({ sql }: { sql: string }) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (copied === null) return;
+    const timer = setTimeout(() => setCopied(null), 1600);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      className="rows-copy-sql"
+      title="Copy the query to run in SSMS"
+      onClick={() => void copyToClipboard(sql).then(setCopied)}
+    >
+      {copied ? <Check size={13} /> : <Copy size={13} />}
+      {copied === null ? 'Copy SQL' : copied ? 'Copied' : 'Could not copy'}
+    </button>
   );
 }
 
