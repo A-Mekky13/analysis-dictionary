@@ -17,6 +17,7 @@ import {
   newRunId,
   nextSort,
   partitionCount,
+  partitionLabel,
   partitionRuns,
   ROW_LIMIT,
   rowsPageHref,
@@ -475,10 +476,7 @@ function SourcePicker({
               <span className="rows-option">
                 <span className="rows-option-head">
                   <code>{option.name}</code>
-                  <small>
-                    {option.partitions.length} {option.partitions.length === 1 ? 'partition' : 'partitions'}
-                    {index === 0 ? ' · latest processed' : ''}
-                  </small>
+                  {index === 0 && <small>Latest processed</small>}
                 </span>
                 <span className="rows-runs">
                   {all
@@ -486,13 +484,16 @@ function SourcePicker({
                         .sort((a, b) => a.index - b.index)
                         .map((part) => (
                           <span key={part.index}>
-                            <b title={part.name}>{part.name}</b>
+                            <b title={part.name}>{partitionLabel(part.name, tableName)}</b>
                             <em>{part.rows === null ? '' : `${part.rows.toLocaleString()} rows`}</em>
                           </span>
                         ))
                     : runs.slice(0, RUN_LIMIT).map((run) => (
                         <span key={`${run.first}:${run.count}`}>
-                          <b title={run.count === 1 ? run.first : `${run.first} – ${run.last}`}>{run.count === 1 ? run.first : `${run.first} – ${run.last}`}</b>
+                          <b title={run.count === 1 ? run.first : `${run.first} – ${run.last}`}>
+                            {partitionLabel(run.first, tableName)}
+                            {run.count > 1 && ` – ${partitionLabel(run.last, tableName)}`}
+                          </b>
                           <em>
                             {run.count > 1 ? `${run.count} partitions` : ''}
                             {run.count > 1 && run.rows !== null ? ' · ' : ''}

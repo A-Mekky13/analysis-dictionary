@@ -177,7 +177,8 @@
   right: 14px;
   width: min(460px, calc(100% - 28px));
   max-height: min(430px, calc(100% - 66px));
-  overflow: auto;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   border: 1px solid #c9c9c4;
   border-radius: 10px;
   background: #efefeb;
@@ -220,6 +221,8 @@
 }
 .rows-picker fieldset {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
   margin: 0;
   border: 0;
@@ -255,11 +258,12 @@
 }
 .rows-option-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 .rows-option-head code {
+  min-width: 0;
   overflow: hidden;
   font:
     600 12px var(--font-geist-mono),
@@ -269,8 +273,15 @@
 }
 .rows-option-head small {
   flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 11px;
+  border-radius: 999px;
+  padding: 2px 7px;
+  color: #4e4d49;
+  background: #ebebe6;
+  font:
+    9px var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 .rows-runs {
   display: grid;

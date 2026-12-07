@@ -171,7 +171,27 @@ export function shownColumns(columns: RowsColumn[], all: boolean): number[] {
   return mapped.length ? mapped : every;
 }
 
-export const partitionCount = (sources: RowsSource[]) => sources.reduce((sum, source) => sum + source.partitions.length, 0);
+/** A partition's name without the table's name in front ("FactServiceLeakage Year 2024" → "Year 2024"), spaces and
+ *  case aside, since the picker already names the table. Names that would be left empty stay whole. */
+export function partitionLabel(name: string, tableName: string): string {
+  const table = tableName.replace(/\s+/g, '').toLowerCase();
+  if (!table) return name;
+  let matched = 0;
+  let at = 0;
+  while (at < name.length && matched < table.length) {
+    const char = name[at].toLowerCase();
+    if (/\s/.test(char)) at++;
+    else if (char === table[matched]) {
+      matched++;
+      at++;
+    } else return name;
+  }
+  if (matched < table.length || (at < name.length && /[\p{L}\p{N}]/u.test(name[at]) && !/\s/.test(name[at]))) return name;
+  const rest = name.slice(at).replace(/^[\s\-_:·–]+/, '');
+  return rest || name;
+}
+
+export const partitionCount =(sources: RowsSource[]) => sources.reduce((sum, source) => sum + source.partitions.length, 0);
 
 const OBJECT_NAME = /\b[A-Za-z_][\w$#@]*(?:\.[A-Za-z_][\w$#@]*)+/g;
 

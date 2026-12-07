@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isNumericType, nextSort, partitionCount, partitionRuns, rowsPageHref, rowsQuery, sortRows } from '../lib/source-rows.ts';
+import { isNumericType, nextSort, partitionCount, partitionLabel, partitionRuns, rowsPageHref, rowsQuery, sortRows } from '../lib/source-rows.ts';
 
 test('header clicks cycle ascending, descending, then the order the rows came in', () => {
   let sort = nextSort(null, 2);
@@ -81,4 +81,13 @@ test('the grid shows the model\'s columns unless asked for all, and everything w
   assert.deepEqual(shownColumns(columns, false), [0, 2]);
   assert.deepEqual(shownColumns(columns, true), [0, 1, 2]);
   assert.deepEqual(shownColumns([col('a'), col('b')], false), [0, 1]);
+});
+
+test('partition names drop the table name in front, spaces and case aside', () => {
+  assert.equal(partitionLabel('FactServiceLeakage Year 2024', 'Fact Service Leakage'), 'Year 2024');
+  assert.equal(partitionLabel('Fact Service Leakage App', 'Fact Service Leakage'), 'App');
+  assert.equal(partitionLabel('Fact Service Leakage - Today', 'Fact Service Leakage'), 'Today');
+  assert.equal(partitionLabel('Fact Service Leakage', 'Fact Service Leakage'), 'Fact Service Leakage');
+  assert.equal(partitionLabel('Fact Billings 2025', 'Fact Billing'), 'Fact Billings 2025');
+  assert.equal(partitionLabel('Year 2005', 'Fact Billing'), 'Year 2005');
 });
