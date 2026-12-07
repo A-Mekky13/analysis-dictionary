@@ -13,6 +13,7 @@ import {
   isCurrentFieldReveal,
   matchesIndependentWords,
   resolveVirtualScroll,
+  partitionSources,
   sortPartitions,
 } from '../lib/catalog-utils.ts';
 
@@ -288,4 +289,19 @@ test('field reveal proceeds only for the selected table', () => {
   assert.equal(isCurrentFieldReveal('sales', 'sales', 'sales'), true);
   assert.equal(isCurrentFieldReveal('sales', 'sales', 'customers'), false);
   assert.equal(isCurrentFieldReveal(undefined, 'sales', 'sales'), false);
+});
+
+test('partitions are grouped by the source they load from, the most recently processed first', () => {
+  const part = (name, sourceObject, rowCount, processedAt) => ({ name, sourceObject, rowCount, processedAt });
+  const sources = partitionSources([
+    part('2024', 'dax.FactLeak', 10, '2025-01-01T00:00:00Z'),
+    part('App', 'leak.vw_App', 5, '2026-11-01T00:00:00Z'),
+    part('Live', 'DAX.FactLeak', 7, '2026-12-06T00:00:00Z'),
+    part('Old', 'dax.FactLeak', null, null),
+    part('Calc', null, 1, '2026-12-07T00:00:00Z'),
+  ]);
+  assert.deepEqual(sources, [
+    { name: 'dax.FactLeak', partitions: 3, rows: null },
+    { name: 'leak.vw_App', partitions: 1, rows: 5 },
+  ]);
 });

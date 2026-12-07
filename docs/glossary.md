@@ -98,7 +98,7 @@ A separately processed segment of a table. Historical partitions may be valid ev
 
 ### Partition source
 
-Where a partition loads from: a Power Query (M) expression naming a warehouse table or view, a SQL query, or a DAX expression for calculated tables. One table can have partitions with different sources ("Multiple sources" in the side panel).
+Where a partition loads from: a Power Query (M) expression naming a warehouse table or view, a SQL query, or a DAX expression for calculated tables. One table can have partitions with different sources: the side panel then says "2 sources" (or more), which opens a list of them with each one's partitions and rows.
 
 ### Relationship
 

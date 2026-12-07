@@ -79,6 +79,7 @@ import {
   countVisibleLinks,
   fieldEmptyMessage,
   resolveFieldTab,
+  partitionSources,
   resolveVirtualScroll,
   sortPartitions,
   type FieldTab,
@@ -268,6 +269,8 @@ export function ModelCatalog() {
   const [loadError, setLoadError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [detailRetry, setDetailRetry] = useState(0);
+  // The table whose source list is open under its source line, so moving to another table closes it.
+  const [sourcesOpenFor, setSourcesOpenFor] = useState<string | null>(null);
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
   const [modelCache, setModelCache] = useState<Record<string, ModelSnapshot>>(
     {},
@@ -1025,6 +1028,9 @@ export function ModelCatalog() {
         partitionDirection,
       )
     : [];
+  const detailSources = selectedDetail ? partitionSources(selectedDetail.partitions) : [];
+  const multipleSources = detailSources.length > 1;
+  const sourcesOpen = multipleSources && sourcesOpenFor === selectedDetail?.id;
   const copyText = async (value: string, label: string) => {
     const copied = await copyToClipboard(value);
     if (copied) { setCopiedLabel(''); requestAnimationFrame(() => setCopiedLabel(label)); }
@@ -1469,11 +1475,24 @@ export function ModelCatalog() {
               <p className="source-line">
                 <Database size={14} />
                 <span>Source</span>
-                <code>
-                  {isCalculatedTable
-                    ? 'DAX expression'
-                    : selectedDetail.sourceObject ?? 'Unavailable'}
-                </code>
+                {multipleSources && !isCalculatedTable ? (
+                  <button
+                    type="button"
+                    className="source-multi"
+                    aria-expanded={sourcesOpen}
+                    aria-controls="source-list"
+                    onClick={() => setSourcesOpenFor(sourcesOpen ? null : selectedDetail.id)}
+                  >
+                    {detailSources.length} sources
+                    <ChevronDown size={13} />
+                  </button>
+                ) : (
+                  <code>
+                    {isCalculatedTable
+                      ? 'DAX expression'
+                      : selectedDetail.sourceObject ?? 'Unavailable'}
+                  </code>
+                )}
                 {isCalculatedTable && calculatedExpressionPath && (
                   <button
                     className="source-expression"
@@ -1482,7 +1501,7 @@ export function ModelCatalog() {
                     View expression
                   </button>
                 )}
-                {!isCalculatedTable && selectedDetail.sourceObject && (
+                {!isCalculatedTable && !multipleSources && selectedDetail.sourceObject && (
                   <button
                     className="source-copy"
                     aria-label="Copy source name"
@@ -1508,6 +1527,31 @@ export function ModelCatalog() {
                   </button>
                 )}
               </p>
+              {sourcesOpen && (
+                <ul className="source-list" id="source-list">
+                  {detailSources.map((source) => (
+                    <li key={source.name}>
+                      <code title={source.name}>{source.name}</code>
+                      <button
+                        className="source-copy"
+                        aria-label={`Copy ${source.name}`}
+                        title="Copy source name"
+                        onClick={() => void copyText(source.name, source.name)}
+                      >
+                        <CopyFeedback copied={copiedLabel === source.name} />
+                      </button>
+                      <span
+                        title={
+                          source.rows === null ? undefined : `${formatExactNumber(source.rows)} rows`
+                        }
+                      >
+                        {source.partitions} {source.partitions === 1 ? 'partition' : 'partitions'}
+                        {source.rows !== null && ` · ${formatNumber(source.rows)} rows`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div
                 className={`metric-grid ${selectedDetail.rowCount === null ? 'single-metric' : ''}`}
               >

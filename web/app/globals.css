@@ -499,6 +499,76 @@ button {
 .source-copy:hover {
   color: #1f1f1d;
 }
+/* "n sources": opens the list of what the table's partitions load from, right under the source line. */
+.source-multi {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 0;
+  color: #4e4d49;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: underline dotted;
+  text-decoration-color: #b4b3ad;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.source-multi:hover {
+  color: #1f1f1d;
+  text-decoration-color: currentColor;
+}
+.source-multi svg {
+  transition: transform 0.16s ease;
+}
+.source-multi[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.source-line:has(+ .source-list) {
+  margin-bottom: 8px;
+}
+.source-list {
+  margin: 0 0 26px 22px;
+  padding: 0;
+  list-style: none;
+  font:
+    11px var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.02em;
+  animation: source-list-in 0.16s ease-out;
+}
+@keyframes source-list-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+.source-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 0;
+  border-top: 1px solid #e3e2dd;
+}
+.source-list li:last-child {
+  border-bottom: 1px solid #e3e2dd;
+}
+.source-list code {
+  min-width: 0;
+  overflow: hidden;
+  color: #2f2e2b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-list span {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #8b8a85;
+  font-variant-numeric: tabular-nums;
+}
 .source-expression {
   flex: 0 0 auto;
   border: 1px solid #d1d0cb;
