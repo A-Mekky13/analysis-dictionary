@@ -563,6 +563,40 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A source's name opens the rows window on that source. */
+.source-list-open {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0;
+  color: #2f2e2b;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.source-list-open code {
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.15s ease;
+}
+.source-list-open svg {
+  flex: 0 0 auto;
+  color: #8b8a85;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.source-list-open:hover code,
+.source-list-open:focus-visible code {
+  text-decoration-color: #8d8c86;
+}
+.source-list-open:hover svg,
+.source-list-open:focus-visible svg {
+  opacity: 1;
+}
 .source-list span {
   flex: 0 0 auto;
   margin-left: auto;

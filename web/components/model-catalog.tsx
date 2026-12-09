@@ -323,6 +323,9 @@ export function ModelCatalog() {
   const [toast, setToast] = useState('');
   // One source rows window at a time; opening another replaces it. Offered only where the rows helper runs.
   const [rowsTarget, setRowsTarget] = useState<SourceRowsTarget | null>(null);
+  // The source the window opens on when one is picked from the side panel's source list; counted, so picking
+  // again opens the window afresh on that source even when it is already showing.
+  const [rowsStart, setRowsStart] = useState<{ source: string | null; count: number }>({ source: null, count: 0 });
   const [rowsAvailable, setRowsAvailable] = useState(false);
   useEffect(() => {
     let live = true;
@@ -1085,8 +1088,9 @@ export function ModelCatalog() {
       : !isCalculatedTable && !selectedDetail?.sourceObject
         ? { ok: false, why: 'No source is recorded for this table' }
         : { ok: true };
-  const openSourceRows = () => {
+  const openSourceRows = (source: string | null = null) => {
     if (!selectedDetail || !rowsReason.ok) return;
+    setRowsStart((current) => ({ source, count: current.count + 1 }));
     setRowsTarget({
       model: activeModel.id,
       modelName: activeModel.name,
@@ -1520,7 +1524,7 @@ export function ModelCatalog() {
                     disabled={!rowsReason.ok}
                     title={rowsReason.ok ? 'Show the first rows of this table’s source' : rowsReason.why}
                     aria-pressed={rowsTarget?.model === activeModel.id && rowsTarget.table === selectedDetail.id}
-                    onClick={openSourceRows}
+                    onClick={() => openSourceRows()}
                   >
                     <Table2 size={12} />
                     Rows
@@ -1531,7 +1535,19 @@ export function ModelCatalog() {
                 <ul className="source-list" id="source-list">
                   {detailSources.map((source) => (
                     <li key={source.name}>
-                      <code title={source.name}>{source.name}</code>
+                      {rowsAvailable && dataMode === 'extracted' && rowsReason.ok ? (
+                        <button
+                          type="button"
+                          className="source-list-open"
+                          title={`Show the first rows of ${source.name}`}
+                          onClick={() => openSourceRows(source.name)}
+                        >
+                          <code>{source.name}</code>
+                          <Table2 size={11} aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <code title={source.name}>{source.name}</code>
+                      )}
                       <button
                         className="source-copy"
                         aria-label={`Copy ${source.name}`}
@@ -1826,8 +1842,9 @@ export function ModelCatalog() {
         // query is not lost on the way there and back; closing it stops the query.
         <div className="source-rows-host" hidden={lineageView}>
           <SourceRows
-            key={`${rowsTarget.model}:${rowsTarget.table}`}
+            key={`${rowsTarget.model}:${rowsTarget.table}:${rowsStart.count}`}
             target={rowsTarget}
+            initialSource={rowsStart.source}
             variant="window"
             // Its table is always the selected one; the title brings it back into view in the graph.
             onSelectTable={() => graphRef.current?.focusNode(rowsTarget.table)}

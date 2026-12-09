@@ -52,7 +52,7 @@ The source rows window's picker for a table that loads from several sources. Eac
 
 ### Rows (button)
 
-The button beside a table's source in the side panel that opens the source rows window. It appears only where the rows helper runs, and is greyed out, with the reason, for tables with no source to query.
+The button beside a table's source in the side panel that opens the source rows window. It appears only where the rows helper runs, and is greyed out, with the reason, for tables with no source to query. For a table with several sources, each source's name in the side panel's list also opens the window, on that source.
 
 ### Side panel
 
