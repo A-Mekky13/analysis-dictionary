@@ -8,9 +8,6 @@ namespace AnalysisDictionary.Extractor;
 
 internal sealed class AnalysisServicesSnapshotReader : IDisposable
 {
-    private static readonly Regex SqlObjectPattern = new(
-        @"\b(?:from|join)\s+(?<object>(?:\[[^\]]+\]|[A-Za-z0-9_]+)(?:\s*\.\s*(?:\[[^\]]+\]|[A-Za-z0-9_]+)){1,2})",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex MObjectPattern = new(
         "Schema\\s*=\\s*\"(?<schema>[^\"]+)\"\\s*,\\s*(?:Item|Name)\\s*=\\s*\"(?<item>[^\"]+)\"",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -282,7 +279,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
 
         var objectName = partition.Source switch
         {
-            QueryPartitionSource query => ExtractSqlObject(query.Query),
+            QueryPartitionSource query => SourceDetails.SqlObject(query.Query),
             MPartitionSource m => ExtractMObject(m.Expression),
             CalculatedPartitionSource => null,
             _ => null,
@@ -291,15 +288,6 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         return objectName is null && partition.SourceType == PartitionSourceType.None
             ? null
             : new SourceSnapshot(objectName, kind);
-    }
-
-    private static string? ExtractSqlObject(string? query)
-    {
-        if (string.IsNullOrWhiteSpace(query)) return null;
-        var match = SqlObjectPattern.Match(query);
-        return match.Success
-            ? match.Groups["object"].Value.Replace("[", string.Empty).Replace("]", string.Empty).Replace(" ", string.Empty)
-            : null;
     }
 
     private static string? ExtractMObject(string? expression)
