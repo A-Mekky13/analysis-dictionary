@@ -1376,7 +1376,9 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             : easeOutCubic((time - runtime.linkGrowStarted) / LINK_GROW_DURATION);
         const linkStateKey = (current.selectedId
           ? `${current.showHidden}:${current.selectedId}`
-          : `${current.showHidden}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`) + `:${linkProgress.toFixed(3)}`;
+          : `${current.showHidden}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`) +
+          // The entrance moves the tables for longer than the lines take to grow, so follow it until it ends.
+          `:${linkProgress.toFixed(3)}:${introRunning ? introElapsed : 'done'}`;
         if (linkStateKey !== runtime.linkStateKey) {
           stats.curveBuilds++;
           buildLinks(current.selectedId, selectedLinks, 7, linkProgress);
