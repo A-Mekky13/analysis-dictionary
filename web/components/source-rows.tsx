@@ -543,6 +543,15 @@ function ColumnsChoice({ columns, all, onChange }: { columns: RowsColumn[]; all:
 function RowsGrid({ result, visible }: { result: RowsResult; visible: number[] }) {
   const [sort, setSort] = useState<RowSort>(null);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
+  // Right-clicking a header copies its source column name; `key` restarts the message on repeat copies.
+  const [copied, setCopied] = useState<{ column: number; ok: boolean; key: number } | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 1400);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copyName = (index: number) =>
+    void copyToClipboard(result.columns[index].name).then((ok) => setCopied({ column: index, ok, key: Date.now() }));
   const numeric = useMemo(() => result.columns.map((column) => isNumericType(column.type)), [result.columns]);
   const rows = useMemo(() => sortRows(result.rows, sort, sort ? numeric[sort.column] : false), [result.rows, sort, numeric]);
   const toggle = (key: string) =>
@@ -563,10 +572,18 @@ function RowsGrid({ result, visible }: { result: RowsResult; visible: number[] }
               <th
                 key={`${column.name}:${index}`}
                 scope="col"
-                className={numeric[index] ? 'numeric' : ''}
+                className={`${numeric[index] ? 'numeric' : ''}${copied?.ok && copied.column === index ? ' copied' : ''}`}
                 aria-sort={sort?.column === index ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}
               >
-                <button type="button" title={`${column.name} · ${column.type} · sort the loaded rows`} onClick={() => setSort((current) => nextSort(current, index))}>
+                <button
+                  type="button"
+                  title={`${column.name} · ${column.type}\nRight-click to copy the name`}
+                  onClick={() => setSort((current) => nextSort(current, index))}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    copyName(index);
+                  }}
+                >
                   <span className="rows-col-name">
                     {column.name}
                     {sort?.column === index && (sort.direction === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
@@ -612,6 +629,12 @@ function RowsGrid({ result, visible }: { result: RowsResult; visible: number[] }
           ))}
         </tbody>
       </table>
+      {copied && (
+        <output key={copied.key} className="toast">
+          {copied.ok && <Check size={14} />}
+          {copied.ok ? 'Copied column name' : 'Could not copy the column name'}
+        </output>
+      )}
     </div>
   );
 }

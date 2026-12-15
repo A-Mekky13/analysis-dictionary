@@ -479,6 +479,20 @@
 .rows-grid thead th.numeric {
   text-align: right;
 }
+/* A right-clicked header flashes as its name is copied. */
+.rows-grid thead th.copied button {
+  animation: rows-header-copied 900ms ease-out;
+}
+@keyframes rows-header-copied {
+  from {
+    background: #cfe3d2;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rows-grid thead th.copied button {
+    animation: none;
+  }
+}
 .rows-col-name {
   display: inline-flex;
   align-items: center;

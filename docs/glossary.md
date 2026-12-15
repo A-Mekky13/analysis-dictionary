@@ -60,7 +60,7 @@ The details drawer that opens when a table is selected.
 
 ### Source rows window
 
-The window over the graph that shows the first 200 rows of the selected table's source, read from the warehouse, never from the cube. It stays open while its table is selected, and closing it (or moving to another table) stops its query.
+The window over the graph that shows the first 200 rows of the selected table's source, read from the warehouse, never from the cube. It stays open while its table is selected, and closing it (or moving to another table) stops its query. Clicking a column header sorts the loaded rows; right-clicking it copies the source column's name.
 
 ### Used by
 

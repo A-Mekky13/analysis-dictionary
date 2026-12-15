@@ -1783,7 +1783,7 @@ button.change-main:hover strong {
 .copy-feedback, .copy-feedback > span { display: inline-flex; flex-shrink: 0; }
 .copy-feedback > span { animation: icon-confirm 150ms ease-out; }
 @keyframes icon-confirm { from { opacity: 0; transform: scale(.8); } to { opacity: 1; transform: scale(1); } }
-.ui-tooltip { position: fixed; z-index: 100; pointer-events: none; max-width: min(272px, calc(100vw - 24px)); padding: 7px 10px; border: 1px solid #494940; border-radius: 7px; background: #30302a; color: #fafaf6; font: 11px/1.5 var(--font-geist-sans), sans-serif; box-shadow: 0 4px 14px #0002; animation: content-arrive 120ms ease-out; }
+.ui-tooltip { position: fixed; z-index: 100; pointer-events: none; max-width: min(272px, calc(100vw - 24px)); padding: 7px 10px; border: 1px solid #494940; border-radius: 7px; background: #30302a; color: #fafaf6; font: 11px/1.5 var(--font-geist-sans), sans-serif; white-space: pre-line; box-shadow: 0 4px 14px #0002; animation: content-arrive 120ms ease-out; }
 @keyframes content-arrive { from { opacity: 0; } to { opacity: 1; } }
 .dax-viewer code, .dax-expanded-view code, .floating-dax code { animation: content-arrive 160ms ease-out; }
 .dax-viewer { min-height: 100px; }
