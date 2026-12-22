@@ -56,7 +56,7 @@ internal static class SnapshotWriter
                     var splitDax = JsonSerializer.SerializeToUtf8Bytes(new DaxFile(2, table.Id, expressions), JsonOptions).Length > 128 * 1024;
                     var measureHeaders = table.Measures.Select(measure => new MeasureHeaderSnapshot(measure.Id, measure.Name, measure.Hidden,
                         $"{prefix}/{modelFolder}/dax/{(splitDax ? SafeFileName(table.Id + "/" + measure.Id) + ".json" : daxFile)}")).ToArray();
-                    await WriteJsonAsync(Path.Combine(stageModel, "tables", tableFile), new TableDetailFile(2, table.Id, table.Name, table.RowCount, table.LatestProcessedAt, table.Source, calculatedExpressionPath, table.Columns, measureHeaders, table.Partitions));
+                    await WriteJsonAsync(Path.Combine(stageModel, "tables", tableFile), new TableDetailFile(2, table.Id, table.Name, table.RowCount, table.LatestProcessedAt, table.Source, calculatedExpressionPath, table.Columns, measureHeaders, table.Partitions, table.CopyOf));
                     if (calculatedExpressionPath is not null)
                         await WriteJsonAsync(Path.Combine(stageModel, "dax", Path.GetFileName(calculatedExpressionPath)),
                             new CalculatedExpressionFile(2, table.Id, table.CalculatedExpression!));

@@ -102,3 +102,24 @@ export const fieldEmptyMessage = (tab: FieldTab, filter: string, total: number, 
 /** Relationships drawn in the graph: both ends must be visible tables. */
 export const countVisibleLinks = (links: { source: string; target: string }[], visibleIds: Set<string>) =>
   links.filter((link) => visibleIds.has(link.source) && visibleIds.has(link.target)).length;
+
+export type PartitionSource = { name: string; partitions: number; rows: number | null };
+
+/** A table's partitions grouped by the object they load from, the most recently processed source first (the
+ *  order the source rows picker uses). Partitions with no named source are left out. */
+export const partitionSources = (partitions: Partition[]): PartitionSource[] => {
+  const groups = new Map<string, PartitionSource & { latest: string }>();
+  for (const partition of partitions) {
+    const name = partition.sourceObject;
+    if (!name) continue;
+    const key = name.toLowerCase();
+    const group = groups.get(key) ?? { name, partitions: 0, rows: 0, latest: '' };
+    group.partitions++;
+    group.rows = group.rows === null || partition.rowCount === null ? null : group.rows + partition.rowCount;
+    if ((partition.processedAt ?? '') > group.latest) group.latest = partition.processedAt ?? '';
+    groups.set(key, group);
+  }
+  return [...groups.values()]
+    .sort((a, b) => (a.latest === b.latest ? 0 : a.latest > b.latest ? -1 : 1))
+    .map(({ name, partitions, rows }) => ({ name, partitions, rows }));
+};

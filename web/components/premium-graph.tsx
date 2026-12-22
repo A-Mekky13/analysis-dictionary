@@ -184,6 +184,15 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         ? { width: shellBounds.width, height: shellBounds.height - panelBounds.height }
         : { width: shellBounds.width - panelBounds.width, height: shellBounds.height };
     }, []);
+    // How much of the graph's lower part the source rows window hides, so a selection lands above it.
+    // Nothing when the window is hidden or fills the screen (phones).
+    const coveredBelow = useCallback((host: HTMLDivElement, viewport: { height: number }) => {
+      const shell = host.closest('.catalog-shell');
+      const rows = shell?.querySelector('.source-rows-window')?.getBoundingClientRect();
+      if (!shell || !rows || !rows.height) return 0;
+      const covered = shell.getBoundingClientRect().top + viewport.height - rows.top;
+      return covered > 0 && covered < viewport.height * 0.8 ? covered : 0;
+    }, []);
     const propsRef = useRef({
       tables,
       links,
@@ -319,6 +328,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             runtime.camera.fov,
             viewport.width,
             viewport.height,
+            coveredBelow(host, viewport),
           );
       runtime.framedId = id;
       runtime.cameraTween = {
@@ -331,7 +341,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         pathSample: orbit?.sample,
       };
       runtime.invalidate();
-    }, [destinationViewport]);
+    }, [coveredBelow, destinationViewport]);
 
     const zoomBy = useCallback((factor: number) => {
       const runtime = runtimeRef.current;
@@ -1366,7 +1376,9 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
             : easeOutCubic((time - runtime.linkGrowStarted) / LINK_GROW_DURATION);
         const linkStateKey = (current.selectedId
           ? `${current.showHidden}:${current.selectedId}`
-          : `${current.showHidden}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`) + `:${linkProgress.toFixed(3)}`;
+          : `${current.showHidden}:${runtime.hoveredId}:${runtime.hoverMix.toFixed(3)}`) +
+          // The entrance moves the tables for longer than the lines take to grow, so follow it until it ends.
+          `:${linkProgress.toFixed(3)}:${introRunning ? introElapsed : 'done'}`;
         if (linkStateKey !== runtime.linkStateKey) {
           stats.curveBuilds++;
           buildLinks(current.selectedId, selectedLinks, 7, linkProgress);

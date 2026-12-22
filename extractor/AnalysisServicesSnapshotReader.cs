@@ -8,9 +8,6 @@ namespace AnalysisDictionary.Extractor;
 
 internal sealed class AnalysisServicesSnapshotReader : IDisposable
 {
-    private static readonly Regex SqlObjectPattern = new(
-        @"\b(?:from|join)\s+(?<object>(?:\[[^\]]+\]|[A-Za-z0-9_]+)(?:\s*\.\s*(?:\[[^\]]+\]|[A-Za-z0-9_]+)){1,2})",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex MObjectPattern = new(
         "Schema\\s*=\\s*\"(?<schema>[^\"]+)\"\\s*,\\s*(?:Item|Name)\\s*=\\s*\"(?<item>[^\"]+)\"",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -60,6 +57,10 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             table => StableId(table.LineageTag, database.Name, table.Name));
 
         var tables = database.Model.Tables.Select(table => ReadTable(table, tableIds[table], rowCounts, partitionCounts)).ToArray();
+        // A calculated table that is just another table ('Dim Date - Order Date' := 'Dim Date - Service Date') has that table's rows.
+        var idsByName = database.Model.Tables.ToDictionary(table => table.Name, table => tableIds[table], StringComparer.OrdinalIgnoreCase);
+        tables = tables.Select(table => SourceDetails.CopiedTable(table.CalculatedExpression) is { } copied && idsByName.TryGetValue(copied, out var copiedId) && copiedId != table.Id
+            ? table with { CopyOf = copiedId } : table).ToArray();
         var relationships = database.Model.Relationships
             .OfType<SingleColumnRelationship>()
             .Where(relationship => relationship.FromColumn?.Table is not null && relationship.ToColumn?.Table is not null)
@@ -169,7 +170,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
                 partition.Name,
                 partitionCounts.TryGetValue(table.Name, out var counts) && counts.TryGetValue(partition.Name, out var count) ? count : null,
                 processedAt,
-                ReadSource(partition));
+                ReadSource(partition) is { } read ? read with { Database = DatabaseOf(partition), Query = (partition.Source as QueryPartitionSource)?.Query } : null);
         }).ToArray();
 
         var latestProcessedAt = partitions
@@ -177,10 +178,12 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             .Select(partition => partition.ProcessedAt)
             .Max();
 
+        // One source per table object: partitions of one source differ only in their query's filter, which is not another source.
         var distinctSources = partitions
             .Select(partition => partition.Source)
             .Where(source => source?.ObjectName is not null)
-            .Distinct()
+            .Select(source => source! with { Query = null })
+            .DistinctBy(source => (source.ObjectName, source.Kind))
             .ToArray();
         var source = distinctSources.Length switch
         {
@@ -194,11 +197,13 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             .Select(partition => (partition.Source as CalculatedPartitionSource)?.Expression)
             .FirstOrDefault(expression => !string.IsNullOrWhiteSpace(expression));
 
-        var columns = table.Columns.Select(column => new ColumnSnapshot(
-            StableId((column as IMetadataObjectWithLineage)?.LineageTag, tableId, column.Name),
-            column.Name,
-            column.DataType.ToString(),
-            column.IsHidden)).ToArray();
+        var columns = table.Columns
+            .Select(column => new ColumnSnapshot(
+                StableId((column as IMetadataObjectWithLineage)?.LineageTag, tableId, column.Name),
+                column.Name,
+                column.DataType.ToString(),
+                column.IsHidden,
+                string.IsNullOrWhiteSpace((column as DataColumn)?.SourceColumn) ? null : ((DataColumn)column).SourceColumn)).ToArray();
 
         var usedMeasureIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var measures = table.Measures.Select((measure, index) =>
@@ -224,6 +229,43 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
             partitions);
     }
 
+    /// <summary>The database a partition reads from: its own connection for SQL queries; for Power Query, a
+    /// Sql.Database call in its expression or in a data source or shared expression it refers to.</summary>
+    private static string? DatabaseOf(Partition partition)
+    {
+        try
+        {
+            return partition.Source switch
+            {
+                QueryPartitionSource query => DatabaseOf(query.DataSource),
+                MPartitionSource m => DatabaseInMWithReferences(m.Expression, partition.Table?.Model),
+                _ => null,
+            };
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    private static string? DatabaseOf(DataSource? source) => source switch
+    {
+        ProviderDataSource provider => SourceDetails.DatabaseInConnectionString(provider.ConnectionString),
+        StructuredDataSource structured => structured.ConnectionDetails?.Address?.Database,
+        _ => null,
+    };
+
+    private static string? DatabaseInMWithReferences(string? expression, Model? model)
+    {
+        if (SourceDetails.DatabaseInM(expression) is { } direct) return direct;
+        if (string.IsNullOrWhiteSpace(expression) || model is null) return null;
+        foreach (var source in model.DataSources)
+            if (SourceDetails.Refers(expression, source.Name) && DatabaseOf(source) is { } fromSource) return fromSource;
+        foreach (var shared in model.Expressions)
+            if (SourceDetails.Refers(expression, shared.Name) && SourceDetails.DatabaseInM(shared.Expression) is { } fromShared) return fromShared;
+        return null;
+    }
+
     private static SourceSnapshot? ReadSource(Partition partition)
     {
         var kind = partition.SourceType switch
@@ -237,7 +279,7 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
 
         var objectName = partition.Source switch
         {
-            QueryPartitionSource query => ExtractSqlObject(query.Query),
+            QueryPartitionSource query => SourceDetails.SqlObject(query.Query),
             MPartitionSource m => ExtractMObject(m.Expression),
             CalculatedPartitionSource => null,
             _ => null,
@@ -246,15 +288,6 @@ internal sealed class AnalysisServicesSnapshotReader : IDisposable
         return objectName is null && partition.SourceType == PartitionSourceType.None
             ? null
             : new SourceSnapshot(objectName, kind);
-    }
-
-    private static string? ExtractSqlObject(string? query)
-    {
-        if (string.IsNullOrWhiteSpace(query)) return null;
-        var match = SqlObjectPattern.Match(query);
-        return match.Success
-            ? match.Groups["object"].Value.Replace("[", string.Empty).Replace("]", string.Empty).Replace(" ", string.Empty)
-            : null;
     }
 
     private static string? ExtractMObject(string? expression)

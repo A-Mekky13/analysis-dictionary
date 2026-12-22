@@ -49,6 +49,7 @@ type RawDetail = {
     name: string;
     rowCount: number | null;
     processedAt: string | null;
+    source?: { objectName?: string | null } | null;
   }>;
 };
 
@@ -177,7 +178,12 @@ export const loadTableDetail = async (
     calculatedExpressionPath: raw.calculatedExpressionPath,
     columns: raw.columns,
     measures: raw.measures,
-    partitions: raw.partitions,
+    partitions: raw.partitions.map(({ name, rowCount, processedAt, source }) => ({
+      name,
+      rowCount,
+      processedAt,
+      sourceObject: source?.objectName ?? null,
+    })),
   };
 };
 

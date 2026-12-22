@@ -11,6 +11,7 @@ An interactive dictionary for SQL Server Analysis Services / Power BI Tabular mo
 - Read and copy calculated-table DAX expressions when the server exposes calculated-partition metadata.
 - Follow measure lineage: which measures a measure builds on, which build on it, and which columns each one reads ("used by N" on a column opens them).
 - See what changed between extractions (a labs feature; see below).
+- Show the first 200 rows of a table's source in DWH, when the rows helper runs beside the site (see below).
 - Keep generated snapshots separate from the application source and load detail/DAX data only when needed.
 
 ## Project structure
@@ -19,6 +20,8 @@ An interactive dictionary for SQL Server Analysis Services / Power BI Tabular mo
 extractor/                  Read-only .NET metadata extractor
 web/                        React/Vinext web application
 tests/ExtractorChecks/      Offline extractor checks
+rows-helper/                Local service that reads a table's source rows from DWH
+tests/RowsHelperChecks/     Offline rows helper checks
 docs/snapshot-contract.md   Generated snapshot format and caching behavior
 ```
 
@@ -73,7 +76,26 @@ dotnet run --project extractor
 
 Do not commit connection strings, credentials, server names, or generated snapshots. `extractor/connection.txt` is intended to remain a local, ignored convenience file; the extractor itself accepts its connection through `--server` or `ANALYSIS_DICTIONARY_SERVER`.
 
-The generated data excludes connection strings, full source SQL/M queries, role filters, gateway details, and other connection metadata. See [the snapshot contract](docs/snapshot-contract.md) for the full format and behavior.
+The generated data excludes connection strings, server names, M expressions, role filters, gateway details, and other connection metadata. It does include, for the source rows window, the database each partition reads and the query text of SQL-query partitions. See [the snapshot contract](docs/snapshot-contract.md) for the full format and behavior.
+
+## Show source rows
+
+The Rows button beside a table's source opens a window over the graph with the first 200 rows of that source, read from DWH by `rows-helper`, a small local service the site talks to. The browser only names a model, a table and one of its sources; the helper builds the read-only query from the snapshot files itself, runs it in a transaction it always rolls back, and writes nothing to disk. Opening the window in a new tab hands its query over: a running query carries on there, and a finished answer (kept in memory for up to 15 minutes) is shown without querying again. A calculated table that copies another shows the original's source; one built by DAX shows its expression instead. Copy SQL copies the query, with its database, to run and adjust in SSMS. After a minute the window points out that the query is slow and offers to stop it; left alone, the query runs for up to 5 minutes.
+
+Run it beside the site, with the settings in environment variables (or in `rows-helper/settings.local.json`, which is git-ignored; the password is read from the environment only):
+
+```powershell
+$env:ANALYSIS_DICTIONARY_DWH_SERVER = "YOUR-DWH-SERVER"
+$env:ANALYSIS_DICTIONARY_DWH_DATABASE = "YOUR-WAREHOUSE-DATABASE"
+# Other databases on the same server that sources read, if any:
+$env:ANALYSIS_DICTIONARY_DWH_DATABASES = "OTHER_DB_1,OTHER_DB_2"
+# A SQL login, if Windows sign-in is not accepted (or set DWH_SQL_USER / DWH_SQL_PASS):
+$env:ANALYSIS_DICTIONARY_DWH_USER = "YOUR-LOGIN"
+$env:ANALYSIS_DICTIONARY_DWH_PASSWORD = "..."
+dotnet run --project rows-helper
+```
+
+It listens on `http://127.0.0.1:5199` (this machine only) and reads the snapshot from `web/public/data`; `ANALYSIS_DICTIONARY_ROWS_URL` and `ANALYSIS_DICTIONARY_DATA` change those. When it is not running, the Rows button does not appear. On a shared server, give it a dedicated read-only login.
 
 ## Validate changes
 
@@ -81,6 +103,7 @@ Run extractor checks from the repository root:
 
 ```powershell
 dotnet run --project tests/ExtractorChecks
+dotnet run --project tests/RowsHelperChecks
 ```
 
 Run frontend checks from `web/`:

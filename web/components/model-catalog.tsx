@@ -28,6 +28,7 @@ import {
   Maximize2,
   Orbit,
   Search,
+  Table2,
   X,
 } from 'lucide-react';
 import {
@@ -68,6 +69,8 @@ import { isColumnNode, lineageNodeId } from '@/lib/measure-lineage';
 import { readLineageLink, writeLineageLink } from '@/lib/lineage-link';
 import { ChangesPanel } from '@/components/changes-panel';
 import { readLabs } from '@/lib/labs';
+import { SourceRows, type SourceRowsTarget } from '@/components/source-rows';
+import { sourceRowsAvailable } from '@/lib/source-rows';
 import { CHANGE_WINDOWS, changedFields, changeKey, changesInWindow, describeChangeCount, type ChangeWindow } from '@/lib/model-changes';
 import {
   clampVirtualScroll,
@@ -76,6 +79,7 @@ import {
   countVisibleLinks,
   fieldEmptyMessage,
   resolveFieldTab,
+  partitionSources,
   resolveVirtualScroll,
   sortPartitions,
   type FieldTab,
@@ -265,6 +269,8 @@ export function ModelCatalog() {
   const [loadError, setLoadError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [detailRetry, setDetailRetry] = useState(0);
+  // The table whose source list is open under its source line, so moving to another table closes it.
+  const [sourcesOpenFor, setSourcesOpenFor] = useState<string | null>(null);
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
   const [modelCache, setModelCache] = useState<Record<string, ModelSnapshot>>(
     {},
@@ -315,6 +321,19 @@ export function ModelCatalog() {
   const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [dataMode, setDataMode] = useState<'extracted' | 'sample'>('extracted');
   const [toast, setToast] = useState('');
+  // One source rows window at a time; opening another replaces it. Offered only where the rows helper runs.
+  const [rowsTarget, setRowsTarget] = useState<SourceRowsTarget | null>(null);
+  // The source the window opens on when one is picked from the side panel's source list; counted, so picking
+  // again opens the window afresh on that source even when it is already showing.
+  const [rowsStart, setRowsStart] = useState<{ source: string | null; count: number }>({ source: null, count: 0 });
+  const [rowsAvailable, setRowsAvailable] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void sourceRowsAvailable().then((available) => live && setRowsAvailable(available));
+    return () => {
+      live = false;
+    };
+  }, []);
   const [copiedLabel, setCopiedLabel] = useState('');
   useEffect(() => { if (!copiedLabel) return; const timer = setTimeout(() => setCopiedLabel(''), 1400); return () => clearTimeout(timer); }, [copiedLabel]);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -610,6 +629,8 @@ export function ModelCatalog() {
     fieldName?: string,
     historyMode: HistoryMode = 'push',
   ) => {
+    // The source rows window belongs to its table: picking another one closes it (and stops its query).
+    if (rowsTarget && (rowsTarget.model !== activeModel.id || rowsTarget.table !== tableId)) setRowsTarget(null);
     if (query.trim())
       setRecentSearches((current) =>
         [
@@ -705,6 +726,7 @@ export function ModelCatalog() {
       keepQuery = false,
     }: { tableId?: string; historyMode?: HistoryMode; keepQuery?: boolean } = {},
   ) => {
+    if (rowsTarget && (rowsTarget.model !== id || rowsTarget.table !== tableId)) setRowsTarget(null);
     // Switching from inside Lineage stays in Lineage, on that model's starting page.
     setLineageTarget(lineageView ? { id: '', name: '' } : null);
     const option = modelOptions.find((item) => item.id === id);
@@ -1009,6 +1031,9 @@ export function ModelCatalog() {
         partitionDirection,
       )
     : [];
+  const detailSources = selectedDetail ? partitionSources(selectedDetail.partitions) : [];
+  const multipleSources = detailSources.length > 1;
+  const sourcesOpen = multipleSources && sourcesOpenFor === selectedDetail?.id;
   const copyText = async (value: string, label: string) => {
     const copied = await copyToClipboard(value);
     if (copied) { setCopiedLabel(''); requestAnimationFrame(() => setCopiedLabel(label)); }
@@ -1055,8 +1080,30 @@ export function ModelCatalog() {
       setPartitionDirection(sort === 'name' ? 'asc' : 'desc');
     }
   };
+  // Calculation groups and tables without a recorded source have nothing to query; calculated tables do
+  // (a copy shows its original's source, a derived one its DAX), so the window decides for those.
+  const rowsReason: { ok: true } | { ok: false; why: string } =
+    selectedDetail?.sourceKind === 'CALCULATION GROUP' || selectedTable?.kind === 'calculationGroup'
+      ? { ok: false, why: 'A calculation group has no rows of its own' }
+      : !isCalculatedTable && !selectedDetail?.sourceObject
+        ? { ok: false, why: 'No source is recorded for this table' }
+        : { ok: true };
+  const openSourceRows = (source: string | null = null) => {
+    if (!selectedDetail || !rowsReason.ok) return;
+    setRowsStart((current) => ({ source, count: current.count + 1 }));
+    setRowsTarget({
+      model: activeModel.id,
+      modelName: activeModel.name,
+      table: selectedDetail.id,
+      tableName: selectedDetail.name,
+      sourceHint: isCalculatedTable ? null : selectedDetail.sourceObject,
+      expressionPath: selectedDetail.calculatedExpressionPath,
+    });
+  };
   const fitView = () => graphRef.current?.fitView();
   const clearSelection = (historyMode: HistoryMode = 'push') => {
+    // Closing the panel (or clicking empty graph space) closes the table's source rows too.
+    setRowsTarget(null);
     selectedIdRef.current = '';
     setSelectedId('');
     pendingRevealRef.current = undefined;
@@ -1432,11 +1479,24 @@ export function ModelCatalog() {
               <p className="source-line">
                 <Database size={14} />
                 <span>Source</span>
-                <code>
-                  {isCalculatedTable
-                    ? 'DAX expression'
-                    : selectedDetail.sourceObject ?? 'Unavailable'}
-                </code>
+                {multipleSources && !isCalculatedTable ? (
+                  <button
+                    type="button"
+                    className="source-multi"
+                    aria-expanded={sourcesOpen}
+                    aria-controls="source-list"
+                    onClick={() => setSourcesOpenFor(sourcesOpen ? null : selectedDetail.id)}
+                  >
+                    {detailSources.length} sources
+                    <ChevronDown size={13} />
+                  </button>
+                ) : (
+                  <code>
+                    {isCalculatedTable
+                      ? 'DAX expression'
+                      : selectedDetail.sourceObject ?? 'Unavailable'}
+                  </code>
+                )}
                 {isCalculatedTable && calculatedExpressionPath && (
                   <button
                     className="source-expression"
@@ -1445,7 +1505,7 @@ export function ModelCatalog() {
                     View expression
                   </button>
                 )}
-                {!isCalculatedTable && selectedDetail.sourceObject && (
+                {!isCalculatedTable && !multipleSources && selectedDetail.sourceObject && (
                   <button
                     className="source-copy"
                     aria-label="Copy source name"
@@ -1457,7 +1517,57 @@ export function ModelCatalog() {
                     <CopyFeedback copied={copiedLabel === 'Source name'} />
                   </button>
                 )}
+                {rowsAvailable && dataMode === 'extracted' && (
+                  <button
+                    type="button"
+                    className="source-rows-open"
+                    disabled={!rowsReason.ok}
+                    title={rowsReason.ok ? 'Show the first rows of this table’s source' : rowsReason.why}
+                    aria-pressed={rowsTarget?.model === activeModel.id && rowsTarget.table === selectedDetail.id}
+                    onClick={() => openSourceRows()}
+                  >
+                    <Table2 size={12} />
+                    Rows
+                  </button>
+                )}
               </p>
+              {sourcesOpen && (
+                <ul className="source-list" id="source-list">
+                  {detailSources.map((source) => (
+                    <li key={source.name}>
+                      {rowsAvailable && dataMode === 'extracted' && rowsReason.ok ? (
+                        <button
+                          type="button"
+                          className="source-list-open"
+                          title={`Show the first rows of ${source.name}`}
+                          onClick={() => openSourceRows(source.name)}
+                        >
+                          <code>{source.name}</code>
+                          <Table2 size={11} aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <code title={source.name}>{source.name}</code>
+                      )}
+                      <button
+                        className="source-copy"
+                        aria-label={`Copy ${source.name}`}
+                        title="Copy source name"
+                        onClick={() => void copyText(source.name, source.name)}
+                      >
+                        <CopyFeedback copied={copiedLabel === source.name} />
+                      </button>
+                      <span
+                        title={
+                          source.rows === null ? undefined : `${formatExactNumber(source.rows)} rows`
+                        }
+                      >
+                        {source.partitions} {source.partitions === 1 ? 'partition' : 'partitions'}
+                        {source.rows !== null && ` · ${formatNumber(source.rows)} rows`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div
                 className={`metric-grid ${selectedDetail.rowCount === null ? 'single-metric' : ''}`}
               >
@@ -1726,6 +1836,22 @@ export function ModelCatalog() {
             </div>
           )}
         </aside>
+      )}
+      {rowsTarget && rowsTarget.model === activeModel.id && rowsTarget.table === selectedId && (
+        // Shown only while its table is selected. Kept (hidden) while another view is shown, so a running
+        // query is not lost on the way there and back; closing it stops the query.
+        <div className="source-rows-host" hidden={lineageView}>
+          <SourceRows
+            key={`${rowsTarget.model}:${rowsTarget.table}:${rowsStart.count}`}
+            target={rowsTarget}
+            initialSource={rowsStart.source}
+            variant="window"
+            // Its table is always the selected one; the title brings it back into view in the graph.
+            onSelectTable={() => graphRef.current?.focusNode(rowsTarget.table)}
+            selectLabel={`Show ${rowsTarget.tableName} in the graph`}
+            onClose={() => setRowsTarget(null)}
+          />
+        </div>
       )}
       {lineageTarget && (
         <div className="lineage-host" hidden={!lineageView}>

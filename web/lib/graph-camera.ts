@@ -106,22 +106,29 @@ export function transformGraphPoints(points: Vector3[], world: Matrix4) {
   return points.map((point) => point.clone().applyMatrix4(world));
 }
 
-// Fit in camera space: both viewport dimensions and point depth matter.
+// Fit in camera space: both viewport dimensions and point depth matter. `coveredBottom` is how many pixels at
+// the bottom are hidden behind something (the source rows window): the points are then fitted into, and
+// centred on, the band above it.
 export function fitNeighborhood(
   points: Vector3[],
   orientation: Quaternion,
   fov: number,
   width: number,
   height: number,
+  coveredBottom = 0,
 ) {
   const center = new Box3().setFromPoints(points).getCenter(new Vector3());
   const right = new Vector3(1, 0, 0).applyQuaternion(orientation);
   const up = new Vector3(0, 1, 0).applyQuaternion(orientation);
   const back = new Vector3(0, 0, 1).applyQuaternion(orientation);
-  const tanY = Math.tan(MathUtils.degToRad(fov / 2));
-  const tanX = (tanY * Math.max(1, width)) / Math.max(1, height);
+  const fullHeight = Math.max(1, height);
+  const covered = Math.min(Math.max(0, coveredBottom), fullHeight * 0.8);
+  const visible = fullHeight - covered;
+  const tanFull = Math.tan(MathUtils.degToRad(fov / 2));
+  const tanY = (tanFull * visible) / fullHeight;
+  const tanX = (tanFull * Math.max(1, width)) / fullHeight;
   const usableX = 1 - (2 * Math.min(155, width * 0.22)) / Math.max(1, width);
-  const usableY = 1 - (2 * Math.min(85, height * 0.22)) / Math.max(1, height);
+  const usableY = 1 - (2 * Math.min(85, visible * 0.22)) / visible;
   let distance = 160;
   const offset = new Vector3();
   for (const point of points) {
@@ -134,5 +141,7 @@ export function fitNeighborhood(
       depth + (Math.abs(offset.dot(up)) + 18) / (tanY * usableY),
     );
   }
-  return { center, position: center.clone().addScaledVector(back, distance) };
+  // Look below the points by half the covered height, which lifts them into the middle of the visible band.
+  const target = center.clone().addScaledVector(up, (-distance * tanFull * covered) / fullHeight);
+  return { center: target, position: target.clone().addScaledVector(back, distance) };
 }

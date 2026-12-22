@@ -478,7 +478,9 @@ button {
   color: #797873;
 }
 .source-line code {
-  flex: 1;
+  /* Only as wide as the name, so the copy button sits right beside it; long names still shorten. */
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: #4e4d49;
@@ -496,6 +498,110 @@ button {
 }
 .source-copy:hover {
   color: #1f1f1d;
+}
+/* "n sources": opens the list of what the table's partitions load from, right under the source line. */
+.source-multi {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 0;
+  color: #4e4d49;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: underline dotted;
+  text-decoration-color: #b4b3ad;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.source-multi:hover {
+  color: #1f1f1d;
+  text-decoration-color: currentColor;
+}
+.source-multi svg {
+  transition: transform 0.16s ease;
+}
+.source-multi[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.source-line:has(+ .source-list) {
+  margin-bottom: 8px;
+}
+.source-list {
+  margin: 0 0 26px 22px;
+  padding: 0;
+  list-style: none;
+  font:
+    11px var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.02em;
+  animation: source-list-in 0.16s ease-out;
+}
+@keyframes source-list-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+.source-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 0;
+  border-top: 1px solid #e3e2dd;
+}
+.source-list li:last-child {
+  border-bottom: 1px solid #e3e2dd;
+}
+.source-list code {
+  min-width: 0;
+  overflow: hidden;
+  color: #2f2e2b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A source's name opens the rows window on that source. */
+.source-list-open {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0;
+  color: #2f2e2b;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.source-list-open code {
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.15s ease;
+}
+.source-list-open svg {
+  flex: 0 0 auto;
+  color: #8b8a85;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.source-list-open:hover code,
+.source-list-open:focus-visible code {
+  text-decoration-color: #8d8c86;
+}
+.source-list-open:hover svg,
+.source-list-open:focus-visible svg {
+  opacity: 1;
+}
+.source-list span {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #8b8a85;
+  font-variant-numeric: tabular-nums;
 }
 .source-expression {
   flex: 0 0 auto;
@@ -1677,7 +1783,7 @@ button.change-main:hover strong {
 .copy-feedback, .copy-feedback > span { display: inline-flex; flex-shrink: 0; }
 .copy-feedback > span { animation: icon-confirm 150ms ease-out; }
 @keyframes icon-confirm { from { opacity: 0; transform: scale(.8); } to { opacity: 1; transform: scale(1); } }
-.ui-tooltip { position: fixed; z-index: 100; pointer-events: none; max-width: min(272px, calc(100vw - 24px)); padding: 7px 10px; border: 1px solid #494940; border-radius: 7px; background: #30302a; color: #fafaf6; font: 11px/1.5 var(--font-geist-sans), sans-serif; box-shadow: 0 4px 14px #0002; animation: content-arrive 120ms ease-out; }
+.ui-tooltip { position: fixed; z-index: 100; pointer-events: none; max-width: min(272px, calc(100vw - 24px)); padding: 7px 10px; border: 1px solid #494940; border-radius: 7px; background: #30302a; color: #fafaf6; font: 11px/1.5 var(--font-geist-sans), sans-serif; white-space: pre-line; box-shadow: 0 4px 14px #0002; animation: content-arrive 120ms ease-out; }
 @keyframes content-arrive { from { opacity: 0; } to { opacity: 1; } }
 .dax-viewer code, .dax-expanded-view code, .floating-dax code { animation: content-arrive 160ms ease-out; }
 .dax-viewer { min-height: 100px; }
@@ -1759,3 +1865,34 @@ button.change-main:hover strong {
 .catalog-recovery { max-width: 540px; margin: 15vh auto; padding: 24px; }
 .catalog-recovery h1 { font-size: 22px; }
 .catalog-recovery button { margin-top: 16px; padding: 10px 16px; border: 1px solid #aaa; border-radius: 8px; }
+
+.source-rows-open {
+  display: inline-flex;
+  flex: 0 0 auto;
+  /* Kept at the right edge, apart from the source name and its copy button. */
+  margin-left: auto;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #d1d0cb;
+  border-radius: 5px;
+  padding: 3px 7px;
+  color: #55544f;
+  background: transparent;
+  font: 9px var(--font-geist-mono), monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.source-rows-open:hover:not(:disabled) {
+  border-color: #7d7c76;
+  color: #1f1f1d;
+}
+.source-rows-open[aria-pressed='true'] {
+  border-color: #30302a;
+  color: #fafaf7;
+  background: #30302a;
+}
+.source-rows-open:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
