@@ -1,0 +1,181 @@
+/* "Refresh script" under the latest processing date: a copy button with an arrow for its options. */
+.metric-grid {
+  position: relative;
+}
+.refresh-split {
+  display: inline-flex;
+  margin-top: 10px;
+}
+.refresh-split button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #d1d0cb;
+  padding: 3px 7px;
+  color: #55544f;
+  background: transparent;
+  font: 9px var(--font-geist-mono), monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.refresh-split button:first-child {
+  border-radius: 5px 0 0 5px;
+}
+.refresh-split button:last-child {
+  margin-left: -1px;
+  border-radius: 0 5px 5px 0;
+  padding: 3px 5px;
+}
+.refresh-split button:hover,
+.refresh-split button[aria-expanded='true'] {
+  position: relative;
+  border-color: #7d7c76;
+  color: #1f1f1d;
+}
+.refresh-split .copy-feedback {
+  display: grid;
+}
+.refresh-menu {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% - 12px);
+  right: 0;
+  width: min(340px, 100%);
+  border: 1px solid #bdbcb6;
+  border-radius: 8px;
+  padding: 12px;
+  color: #33332f;
+  background: #fbfbf9;
+  box-shadow: 0 8px 24px rgba(28, 28, 26, 0.12);
+  animation: source-list-in 0.16s ease-out;
+}
+.refresh-menu fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.refresh-menu legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: #74736e;
+  font: 9px var(--font-geist-mono), monospace;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+.refresh-menu label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+.refresh-menu label input {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: #30302a;
+}
+.refresh-note {
+  margin: 4px 0 0;
+  color: #74736e;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.refresh-note:empty {
+  display: none;
+}
+.refresh-partitions {
+  margin-top: 8px;
+  border-top: 1px solid #e3e2dd;
+  padding-top: 4px;
+}
+.refresh-expand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  padding: 6px 0;
+  color: #33332f;
+  background: none;
+  font: 12px var(--font-geist-sans), Arial, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.refresh-expand:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.refresh-expand svg {
+  color: #74736e;
+  transition: transform 0.16s ease;
+}
+.refresh-expand[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.refresh-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  border: 1px solid #d7d6d1;
+  border-radius: 6px;
+  padding: 5px 7px;
+  color: #84837e;
+}
+.refresh-search:focus-within {
+  border-color: #7d7c76;
+}
+.refresh-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  color: #33332f;
+  background: transparent;
+  font: 12px var(--font-geist-sans), Arial, sans-serif;
+}
+.refresh-list {
+  overflow-y: auto;
+  max-height: 184px;
+}
+.refresh-list b {
+  min-width: 0;
+  font-weight: 400;
+  /* Long names wrap: the period that tells partitions apart is usually at the end. */
+  overflow-wrap: anywhere;
+}
+.metric-grid .refresh-list small {
+  flex: 0 0 auto;
+  margin: 0 4px 0 auto;
+  color: #74736e;
+}
+.refresh-copy {
+  width: 100%;
+  margin-top: 10px;
+  border: 1px solid #30302a;
+  border-radius: 6px;
+  padding: 8px;
+  color: #fafaf7;
+  background: #30302a;
+  font: 12px var(--font-geist-sans), Arial, sans-serif;
+  cursor: pointer;
+}
+.refresh-copy:disabled {
+  border-color: #d1d0cb;
+  color: #74736e;
+  background: transparent;
+  cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+  .refresh-menu {
+    animation: none;
+  }
+  .refresh-expand svg {
+    transition: none;
+  }
+}

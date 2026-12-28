@@ -58,6 +58,10 @@ The button beside a table's source in the side panel that opens the source rows 
 
 The details drawer that opens when a table is selected.
 
+### Refresh script
+
+The command that processes a table, copied from the side panel to run in SSMS. One click copies a full refresh of the whole table; the arrow beside it offers other refresh types and specific partitions. The site only copies it, never runs it, and it names the model but no server.
+
 ### Source rows window
 
 The window over the graph that shows the first 200 rows of the selected table's source, read from the warehouse, never from the cube. It stays open while its table is selected, and closing it (or moving to another table) stops its query. Clicking a column header sorts the loaded rows; right-clicking it copies the source column's name.
