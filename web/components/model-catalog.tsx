@@ -70,6 +70,7 @@ import { readLineageLink, writeLineageLink } from '@/lib/lineage-link';
 import { ChangesPanel } from '@/components/changes-panel';
 import { readLabs } from '@/lib/labs';
 import { SourceRows, type SourceRowsTarget } from '@/components/source-rows';
+import { RefreshScript } from '@/components/refresh-script';
 import { sourceRowsAvailable } from '@/lib/source-rows';
 import { CHANGE_WINDOWS, changedFields, changeKey, changesInWindow, describeChangeCount, type ChangeWindow } from '@/lib/model-changes';
 import {
@@ -1590,6 +1591,13 @@ export function ModelCatalog() {
                 <div>
                   <span>LATEST PROCESSING</span>
                   <strong>{formatDate(selectedDetail.processedAt)}</strong>
+                  <RefreshScript
+                    database={activeModel.name}
+                    table={selectedDetail.name}
+                    partitions={selectedDetail.partitions}
+                    copied={copiedLabel === 'Refresh script'}
+                    onCopy={(script) => void copyText(script, 'Refresh script')}
+                  />
                 </div>
               </div>
               <div className="field-tabs">
