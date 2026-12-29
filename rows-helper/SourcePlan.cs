@@ -52,7 +52,7 @@ public static class SourcePlan
 
     /// <summary>The plan for a table's rows. <paramref name="loadDetail"/> returns a table's detail file by id. A source
     /// runs in its own database when that is <paramref name="database"/> (the default, also used when none is recorded)
-    /// or one of <paramref name="otherDatabases"/> on the same server; any other database is refused.</summary>
+    /// or one of <paramref name="otherDatabases"/>; any other database is refused.</summary>
     public static QueryPlan Plan(string tableId, string? chosenSource, string database, Func<string, JsonElement?> loadDetail,
         IReadOnlyCollection<string>? otherDatabases = null)
     {

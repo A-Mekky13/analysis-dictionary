@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using AnalysisDictionary.RowsHelper;
 using Microsoft.Data.SqlClient;
 
-// A small local service that shows a table's source rows from DWH, for the dictionary site.
+// A small local service that shows a table's source rows from DWH (or another configured server), for the dictionary site.
 // Settings (environment variables, or rows-helper/settings.local.json, which is git-ignored):
 //   ANALYSIS_DICTIONARY_DWH_SERVER    the SQL Server that holds DWH (required)
 //   ANALYSIS_DICTIONARY_DWH_DATABASE  the warehouse database (required); also used when a source names no database
@@ -13,7 +13,16 @@ using Microsoft.Data.SqlClient;
 //   ANALYSIS_DICTIONARY_DWH_ENCRYPT   "true" to require an encrypted connection (default: encrypt when the server can)
 //   ANALYSIS_DICTIONARY_DWH_USER      a SQL login (or DWH_SQL_USER); without one, Windows sign-in is used
 //   ANALYSIS_DICTIONARY_DWH_PASSWORD  its password (or DWH_SQL_PASS); environment only, never the settings file
-var settings = Settings.Load(AppContext.BaseDirectory, Directory.GetCurrentDirectory());
+// Sources on other SQL Servers: a "servers" list in the settings file, each with its "server", its "databases"
+// (comma-separated) and optionally a "login" label. The label X reads the SQL login from X_SQL_USER and X_SQL_PASS in the
+// environment; without a label, Windows sign-in is used.
+Settings settings;
+try { settings = Settings.Load(AppContext.BaseDirectory, Directory.GetCurrentDirectory()); }
+catch (SettingsException exception)
+{
+    Console.Error.WriteLine($"The rows helper cannot start: {exception.Message}");
+    return 1;
+}
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(settings.Url);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -76,9 +85,13 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
         var sources = plan.Options.Select(option => new { name = option.ObjectName, kind = option.Kind, partitions = option.Partitions.Select(part => new { name = part.Name, rows = part.RowCount, processedAt = part.ProcessedAt, index = part.Index }) });
         if (plan.Sql is null)
             return Results.Json(new { code = plan.RefusalCode, message = plan.Refusal, chain = plan.CopyChain, source = plan.Source?.ObjectName, sources }, statusCode: 422);
+        var server = settings.ServerFor(plan.Database!);
+        var copySql = settings.CopySqlFor(plan.Database!, plan.CopySql);
+        if (!server.CanSignIn)
+            return Problem(503, "not-configured", $"The sign-in for the {plan.Database} database is not set up on this machine.", copySql);
         try
         {
-            var result = await RowsReader.ReadAsync(settings.ConnectionStringFor(plan.Database!), plan.Sql, plan.ModelNames,
+            var result = await RowsReader.ReadAsync(server.ConnectionString(plan.Database!, settings.Encrypt), plan.Sql, plan.ModelNames,
                 waitLong ? RowsReader.LongTimeoutSeconds : RowsReader.TimeoutSeconds, cancel);
             return Results.Json(new
             {
@@ -88,7 +101,7 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
                 chain = plan.CopyChain,
                 sources,
                 sql = plan.Sql,
-                copySql = plan.CopySql,
+                copySql,
                 columns = result.Columns.Select(column => new { name = column.Name, type = column.Type, modelName = column.ModelName }),
                 rows = result.Rows,
                 more = result.More,
@@ -109,7 +122,7 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
                     ? $"{plan.Source!.ObjectName} took longer than {Duration(RowsReader.LongTimeoutSeconds)}."
                     : $"{plan.Source!.ObjectName} took longer than {Duration(RowsReader.TimeoutSeconds)}; it may be a heavy view.",
                 canWaitLonger = !waitLong,
-                copySql = plan.CopySql,
+                copySql,
             }, statusCode: 504);
         }
         catch (SqlException exception) when (exception.Number == 208)
@@ -117,17 +130,17 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
             // The same error means "the source is gone" and "the source (a view) reads something that is gone".
             var missing = SourcePlan.MissingObject(exception.Message);
             return missing is not null && !SourcePlan.SameObject(missing, plan.Source!.ObjectName)
-                ? Problem(424, "source-broken", $"{plan.Source.ObjectName} is in {plan.Database} but cannot run: it reads {missing}, which no longer exists.", plan.CopySql)
-                : Problem(404, "source-missing", $"{plan.Source!.ObjectName} was not found in {plan.Database}; the model may point to an old name.", plan.CopySql);
+                ? Problem(424, "source-broken", $"{plan.Source.ObjectName} is in {plan.Database} but cannot run: it reads {missing}, which no longer exists.", copySql)
+                : Problem(404, "source-missing", $"{plan.Source!.ObjectName} was not found in {plan.Database}; the model may point to an old name.", copySql);
         }
         catch (SqlException exception) when (exception.Number is 18456 or 4060)
         {
-            return Problem(502, "sign-in", "DWH refused the helper's sign-in; check the login it is set up with.");
+            return Problem(502, "sign-in", $"The server that holds {plan.Database} refused the helper's sign-in; check the login it is set up with.");
         }
         catch (SqlException exception)
         {
-            app.Logger.LogWarning("DWH query failed with SQL error {Number}", exception.Number);
-            return Problem(502, "unreachable", "DWH could not answer right now.", plan.CopySql);
+            app.Logger.LogWarning("A query on {Database} failed with SQL error {Number}", plan.Database, exception.Number);
+            return Problem(502, "unreachable", $"The server that holds {plan.Database} could not answer right now.", copySql);
         }
     }
     finally
@@ -137,67 +150,10 @@ async Task<IResult> Query(string model, string table, string? source, bool waitL
 }
 
 app.Run();
+return 0;
 
 static string Duration(int seconds) => seconds % 60 == 0 ? (seconds == 60 ? "a minute" : $"{seconds / 60} minutes") : $"{seconds} seconds";
 
 // copySql: the query to try in SSMS, when there is one (a timeout or a broken view is exactly when it helps).
 static IResult Problem(int status, string code, string message, string? copySql = null) =>
     copySql is null ? Results.Json(new { code, message }, statusCode: status) : Results.Json(new { code, message, copySql }, statusCode: status);
-
-internal sealed record Settings(string? Server, string? Database, string DataRoot, string Url, bool Encrypt, string? User, IReadOnlyList<string> OtherDatabases)
-{
-    // Kept out of the record's members so it can never show up in a ToString or a log line.
-    private string? password;
-
-    public bool Ready => !string.IsNullOrWhiteSpace(Server) && !string.IsNullOrWhiteSpace(Database) && Directory.Exists(DataRoot)
-        && (User is null || !string.IsNullOrEmpty(password));
-
-    /// <summary>The connection to one of the configured databases (the plan only ever names those).</summary>
-    public string ConnectionStringFor(string database) => new SqlConnectionStringBuilder
-    {
-        DataSource = Server,
-        InitialCatalog = database,
-        // A SQL login when a user is set (the password only ever comes from an environment variable), otherwise Windows sign-in.
-        IntegratedSecurity = User is null,
-        UserID = User ?? string.Empty,
-        Password = User is null ? string.Empty : password ?? string.Empty,
-        ApplicationIntent = ApplicationIntent.ReadOnly,
-        ApplicationName = "Analysis Dictionary rows helper",
-        // Older warehouse servers often cannot negotiate the encryption SqlClient now insists on; SSMS's default is optional.
-        Encrypt = Encrypt ? SqlConnectionEncryptOption.Mandatory : SqlConnectionEncryptOption.Optional,
-        TrustServerCertificate = true,
-        ConnectTimeout = 10,
-    }.ConnectionString;
-
-    public static Settings Load(params string[] folders)
-    {
-        Dictionary<string, string>? local = null;
-        foreach (var folder in folders)
-        {
-            var file = Path.Combine(folder, "settings.local.json");
-            if (File.Exists(file)) { local = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)); break; }
-        }
-        string? Get(string name, string key) => Environment(name) ?? local?.GetValueOrDefault(key);
-        var data = Get("ANALYSIS_DICTIONARY_DATA", "data") ?? Path.Combine(Directory.GetCurrentDirectory(), "..", "web", "public", "data");
-        var user = Environment("ANALYSIS_DICTIONARY_DWH_USER") ?? Environment("DWH_SQL_USER") ?? local?.GetValueOrDefault("user");
-        return new Settings(Get("ANALYSIS_DICTIONARY_DWH_SERVER", "server"), Get("ANALYSIS_DICTIONARY_DWH_DATABASE", "database"),
-            Path.GetFullPath(data), Get("ANALYSIS_DICTIONARY_ROWS_URL", "url") ?? "http://127.0.0.1:5199",
-            string.Equals(Get("ANALYSIS_DICTIONARY_DWH_ENCRYPT", "encrypt"), "true", StringComparison.OrdinalIgnoreCase),
-            string.IsNullOrWhiteSpace(user) ? null : user,
-            (Get("ANALYSIS_DICTIONARY_DWH_DATABASES", "databases") ?? string.Empty)
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            // Never read from the settings file: a password stays in the environment only.
-            password = Environment("ANALYSIS_DICTIONARY_DWH_PASSWORD") ?? Environment("DWH_SQL_PASS"),
-        };
-    }
-
-    /// <summary>A variable from this process, or from the Windows user's saved variables (set after this shell started).</summary>
-    private static string? Environment(string name)
-    {
-        var value = System.Environment.GetEnvironmentVariable(name);
-        if (string.IsNullOrEmpty(value) && OperatingSystem.IsWindows())
-            value = System.Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User);
-        return string.IsNullOrEmpty(value) ? null : value;
-    }
-}
