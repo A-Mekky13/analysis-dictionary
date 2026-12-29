@@ -95,6 +95,20 @@ $env:ANALYSIS_DICTIONARY_DWH_PASSWORD = "..."
 dotnet run --project rows-helper
 ```
 
+If some tables load from another SQL Server, list it in `rows-helper/settings.local.json`:
+
+```json
+{
+  "server": "YOUR-DWH-SERVER",
+  "database": "YOUR-WAREHOUSE-DATABASE",
+  "servers": [
+    { "server": "ANOTHER-SERVER", "databases": "ITS_DB_1,ITS_DB_2", "login": "OTHER" }
+  ]
+}
+```
+
+`login` is a label, not the login itself: `OTHER` reads the SQL login from the environment variables `OTHER_SQL_USER` and `OTHER_SQL_PASS`. Without it, Windows sign-in is used. The snapshot records only a source's database, so the helper picks the server by database name, and it refuses to start when one database is listed under two servers. For these sources, Copy SQL starts with a comment naming the server to connect to. Restart the helper after changing its settings.
+
 It listens on `http://127.0.0.1:5199` (this machine only) and reads the snapshot from `web/public/data`; `ANALYSIS_DICTIONARY_ROWS_URL` and `ANALYSIS_DICTIONARY_DATA` change those. When it is not running, the Rows button does not appear. On a shared server, give it a dedicated read-only login.
 
 ## Validate changes

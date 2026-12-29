@@ -120,7 +120,7 @@ The warehouse column a model column loads from. The source rows window shows it 
 
 ### DWH
 
-The SQL Server data warehouse the models load from. A few models also read other databases on the same server.
+The SQL Server data warehouse the models load from. A few models also read other databases, on the same server or on another one the rows helper is set up for.
 
 ### Rows helper
 

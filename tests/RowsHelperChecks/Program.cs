@@ -33,6 +33,25 @@ Check(SourcePlan.Plan("t", null, "DWH", _ => outside, ["Claims"]) is { Sql: null
 Check(SourcePlan.Plan("t", null, "DWH", _ => outside, ["STAGING"]) is { Sql: "SELECT TOP (201) * FROM [dbo].[X]", Database: "STAGING" }, "an allowed database runs, under its configured spelling");
 Check(SourcePlan.Plan("t", null, "DWH", _ => multi).Database == "DWH", "the default database is used for its own sources");
 
+// Each database belongs to one server, which is asked with its own sign-in only.
+var variables = new Dictionary<string, string> { ["DWH_SQL_USER"] = "main-user", ["DWH_SQL_PASS"] = "main-pass", ["9_SQL_USER"] = "nine-user", ["9_SQL_PASS"] = "nine-pass" };
+string? Variable(string name) => variables.GetValueOrDefault(name);
+var two = Settings.Parse("""{"server":"alpha","database":"DWH","databases":"Claims, Staging","servers":[{"server":"beta","databases":"Forms DB","login":"9"},{"server":"gamma","databases":"Win"}]}""", Variable);
+var forms = two.ServerFor("forms db").ConnectionString("Forms DB", false);
+var claims = two.ServerFor("Claims").ConnectionString("Claims", false);
+Check(forms.Contains("beta") && forms.Contains("nine-user") && forms.Contains("nine-pass") && !forms.Contains("main-"), "a database on another server is asked there, with that server's login only");
+Check(claims.Contains("alpha") && claims.Contains("main-pass") && !claims.Contains("nine-") && two.ServerFor("DWH").Address == "alpha", "the warehouse's databases stay on its server, with its own login");
+Check(two.ServerFor("Win").ConnectionString("Win", false).Contains("Integrated Security=True") && two.ServerFor("Win").CanSignIn, "a server without a login label uses Windows sign-in");
+Check(two.OtherDatabases.SequenceEqual(["Claims", "Staging", "Forms DB", "Win"]), "every listed database may be read");
+Check(!two.ToString().Contains("-pass") && !two.ServerFor("Forms DB").ToString().Contains("-pass"), "passwords never show up when settings are printed");
+Check(two.CopySqlFor("Forms DB", "USE [Forms DB];") == "-- Server: beta\nUSE [Forms DB];" && two.CopySqlFor("Claims", "USE [Claims];") == "USE [Claims];" && two.CopySqlFor("Forms DB", null) is null, "the copied query names its server only when that is not the warehouse's");
+var unset = Settings.Parse("""{"server":"alpha","database":"DWH","servers":[{"server":"beta","databases":"Forms","login":"MISSING"}]}""", Variable);
+Check(!unset.ServerFor("Forms").CanSignIn && unset.ServerFor("DWH").CanSignIn && !unset.ServerFor("Forms").ConnectionString("Forms", false).Contains("Integrated Security=True"), "a login label with no variables is not ready, rather than falling back to Windows sign-in");
+bool Refused(string json) { try { Settings.Parse(json, Variable); return false; } catch (SettingsException) { return true; } }
+Check(Refused("""{"server":"a","database":"DWH","servers":[{"server":"b","databases":"dwh"}]}""") && Refused("""{"servers":[{"server":"b","databases":"X"},{"server":"c","databases":"X"}]}"""), "one database under two servers is refused");
+Check(!Refused("""{"server":"a","database":"DWH","databases":"DWH,Claims"}"""), "repeating a database under its own server is fine");
+Check(Refused("{") && Refused("""{"servers":[{"server":"b"}]}""") && Refused("""{"servers":[{"server":"b","databases":"X","login":"bad label"}]}"""), "broken settings are refused with an explanation");
+
 var sql = Json("""
 {"name":"Agent","partitions":[
   {"name":"2025","processedAt":"2025-01-01T00:00:00Z","source":{"objectName":"AVAYA.vwFactAgent","kind":"SQL QUERY","query":"SELECT * FROM AVAYA.vwFactAgent WHERE y=2025"}},
