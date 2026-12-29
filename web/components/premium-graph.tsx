@@ -6,6 +6,7 @@ import {
   useEffect,
   useImperativeHandle,
   useRef,
+  useState,
 } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -137,6 +138,19 @@ const tempPosition = new THREE.Vector3();
 const tempScale = new THREE.Vector3();
 const tempQuaternion = new THREE.Quaternion();
 
+/** The 3D renderer, or null when the browser will not start 3D graphics. */
+function createRenderer() {
+  try {
+    return new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+  } catch {
+    return null;
+  }
+}
+
 function cancelGraphMotion(runtime: Runtime) {
   runtime.angularVelocity.set(0, 0);
   runtime.interacting = false;
@@ -172,6 +186,10 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
     const hostRef = useRef<HTMLDivElement | null>(null);
     const labelCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const runtimeRef = useRef<Runtime | null>(null);
+    // The browser can refuse 3D graphics (after graphics crashes, or when they are turned off). Only the graph is
+    // lost then; `attempt` counts the presses of "Try again".
+    const [unavailable, setUnavailable] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const destinationViewport = useCallback((host: HTMLDivElement) => {
       const shell = host.closest('.catalog-shell');
       const shellBounds = shell?.getBoundingClientRect();
@@ -362,11 +380,15 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
       const labelCanvas = labelCanvasRef.current;
       if (!host || !labelCanvas) return;
 
-      const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: false,
-        powerPreference: 'high-performance',
-      });
+      const renderer = createRenderer();
+      if (!renderer) {
+        const report = requestAnimationFrame(() => setUnavailable(true));
+        // Runs before the next try (another model, or "Try again"), which reports again if it fails too.
+        return () => {
+          cancelAnimationFrame(report);
+          setUnavailable(false);
+        };
+      }
       renderer.setClearColor('#f3f3f0');
       renderer.setPixelRatio(window.devicePixelRatio);
       renderer.domElement.className = 'premium-graph-webgl';
@@ -1781,7 +1803,7 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
         renderer.domElement.remove();
         runtimeRef.current = null;
       };
-    }, [fitView, focusNode, links, tables]);
+    }, [attempt, fitView, focusNode, links, tables]);
 
     useEffect(() => {
       if (selectedId) focusNode(selectedId);
@@ -1794,6 +1816,16 @@ export const PremiumGraph = forwardRef<PremiumGraphHandle, Props>(
           className="premium-labels"
           aria-hidden="true"
         />
+        {unavailable && (
+          <div className="graph-unavailable" role="alert">
+            <h2>{attempt ? 'The graph still can’t start' : 'The graph can’t start'}</h2>
+            <p>
+              This browser could not start 3D graphics. Restarting the browser usually fixes it. Search, table details
+              and Measure lineage still work.
+            </p>
+            <button type="button" onClick={() => setAttempt(attempt + 1)}>Try again</button>
+          </div>
+        )}
       </div>
     );
   },
