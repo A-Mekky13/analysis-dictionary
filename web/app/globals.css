@@ -71,6 +71,41 @@ button {
   z-index: 2;
   pointer-events: none;
 }
+/* Shown in place of the graph when the browser cannot start 3D graphics. */
+.graph-unavailable {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: 50%;
+  width: min(360px, calc(100% - 48px));
+  color: #54534f;
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: center;
+  transform: translate(-50%, -50%);
+}
+.graph-unavailable h2 {
+  margin: 0 0 8px;
+  color: #22221f;
+  font-size: 17px;
+  font-weight: 600;
+}
+.graph-unavailable p {
+  margin: 0;
+}
+.graph-unavailable button {
+  margin-top: 16px;
+  border: 1px solid #c7c7c2;
+  border-radius: 8px;
+  padding: 8px 16px;
+  color: #22221f;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.graph-unavailable button:hover {
+  background: #e9e9e5;
+}
 .grain {
   position: absolute;
   inset: 0;
