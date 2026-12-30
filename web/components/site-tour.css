@@ -1,0 +1,322 @@
+/* The short tour: the page dimmed except for the part being shown, and a card about it. */
+.tour {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  overflow: hidden;
+}
+/* The lit part is a hole: everything around it is this element's shadow. */
+.tour-spot {
+  position: absolute;
+  border-radius: 10px;
+  box-shadow: 0 0 0 200vmax rgba(34, 34, 30, 0.32);
+  transition:
+    left 280ms ease,
+    top 280ms ease,
+    width 280ms ease,
+    height 280ms ease;
+  animation: tour-in 240ms ease-out;
+}
+.tour-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: #30302a;
+  stroke-width: 1.5;
+}
+.tour-lines g,
+.tour-label {
+  animation: tour-in 260ms ease-out both;
+}
+.tour-lines rect {
+  stroke-dasharray: 5 4;
+}
+.tour-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  padding: 0 11px;
+  color: #fafaf6;
+  background: #30302a;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tour-card {
+  position: absolute;
+  right: auto;
+  visibility: hidden;
+  margin: 0;
+  width: min(340px, calc(100vw - 32px));
+  overflow: hidden;
+  border: 1px solid #bdbcb6;
+  border-radius: 12px;
+  padding: 0;
+  color: #4e4d49;
+  background: #fbfbf9;
+  box-shadow: 0 16px 44px rgba(28, 28, 26, 0.18);
+}
+.tour-card.placed {
+  visibility: visible;
+  transition:
+    left 280ms ease,
+    top 280ms ease;
+  animation: tour-in 240ms ease-out;
+}
+.tour-card header {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 18px;
+  color: #d9d7cb;
+  background: #30302a;
+}
+.tour-card header svg {
+  flex: none;
+}
+.tour-card h2 {
+  margin: 0;
+  color: #fafaf6;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.tour-dots {
+  display: flex;
+  gap: 5px;
+  margin-left: auto;
+}
+.tour-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 3px;
+  background: #77766c;
+}
+.tour-dots .on {
+  width: 15px;
+  background: #fafaf6;
+}
+/* The dots in words, for screen readers. */
+.tour-dots span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.tour-card.welcome header {
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px 18px 18px;
+}
+.tour-card.welcome h2 {
+  font-size: 21px;
+  line-height: 1.25;
+}
+.tour-card.welcome :is(h2, #tour-text) {
+  text-align: center;
+}
+.tour-card.welcome p {
+  text-wrap: balance;
+}
+.tour-card.welcome small {
+  display: block;
+  color: #c9c8bf;
+  font-size: 13px;
+  font-weight: 400;
+}
+#tour-text {
+  padding: 16px 18px;
+}
+.tour-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tour-card p + p {
+  margin-top: 6px;
+}
+.tour-card kbd {
+  border: 1px solid #bdbbae;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 1px 6px;
+  color: #22221f;
+  background: #e6e4d9;
+  font: 11px var(--font-geist-mono), monospace;
+}
+.tour-card ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tour-card li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 28px 74px minmax(0, 1fr);
+  gap: 10px;
+  padding: 7px 0;
+  font-size: 13px;
+}
+.tour-card li:first-child {
+  padding-top: 0;
+}
+.tour-card li:last-child {
+  padding-bottom: 0;
+}
+.tour-card li + li {
+  border-top: 1px solid #e4e3dd;
+}
+.tour-card li svg {
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  padding: 6px;
+  color: #30302a;
+  background: #ecebe4;
+}
+.tour-card li strong {
+  color: #22221f;
+  font-weight: 600;
+}
+/* On a phone the list has to fit above the panel it describes. */
+@media (max-width: 640px) {
+  .tour-card li {
+    grid-template-columns: 18px 74px minmax(0, 1fr);
+    padding: 3px 0;
+  }
+  .tour-card li svg {
+    width: 18px;
+    height: 18px;
+    padding: 1px;
+    background: none;
+  }
+}
+.tour-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 18px 16px;
+}
+.tour-buttons button {
+  border: 1px solid #c7c7c2;
+  border-radius: 7px;
+  padding: 7px 13px;
+  color: #33332f;
+  background: transparent;
+  font: 13px var(--font-geist-sans), Arial, sans-serif;
+  cursor: pointer;
+}
+.tour-buttons button:hover {
+  background: #ecece7;
+}
+.tour-buttons .tour-skip {
+  margin-right: auto;
+  border-color: transparent;
+  padding-left: 0;
+  color: #74736e;
+}
+.tour-buttons .tour-skip:hover {
+  color: #22221f;
+  background: transparent;
+}
+.tour-buttons .tour-next {
+  border-color: #30302a;
+  color: #fafaf6;
+  background: #30302a;
+}
+.tour-buttons .tour-next:hover {
+  background: #1d1d1b;
+}
+
+/* Take the tour, at the top of the graph help. */
+.graph-info .tour-start {
+  justify-self: start;
+  margin-bottom: 4px;
+  border: 1px solid #30302a;
+  border-radius: 7px;
+  padding: 6px 12px;
+  color: #fafaf6;
+  background: #30302a;
+  font: 12px var(--font-geist-sans), Arial, sans-serif;
+  cursor: pointer;
+}
+.graph-info .tour-start:hover {
+  background: #1d1d1b;
+}
+
+/* Points at the help button; its line shrinks as its time runs out. */
+.tour-note {
+  position: absolute;
+  z-index: 12;
+  right: calc(var(--panel-width) + 22px);
+  bottom: 74px;
+  border-radius: 8px;
+  padding: 11px 14px 14px;
+  color: #fafaf6;
+  background: #30302a;
+  font-size: 12px;
+  pointer-events: none;
+  animation: tour-note 6.6s linear forwards;
+}
+.panel-closed .tour-note {
+  right: 22px;
+}
+.tour-note::after {
+  content: '';
+  position: absolute;
+  right: 14px;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  background: #30302a;
+  transform: rotate(45deg);
+}
+.tour-note i {
+  position: absolute;
+  z-index: 1;
+  right: 8px;
+  bottom: 5px;
+  left: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: #b9b8b0;
+  transform-origin: left;
+  animation: tour-note-line 6s linear forwards;
+}
+@keyframes tour-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes tour-note {
+  0% {
+    opacity: 0;
+  }
+  3%,
+  91% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes tour-note-line {
+  to {
+    transform: scaleX(0);
+  }
+}
+/* With motion reduced everything appears at once, and the note simply leaves when its time is up. */
+.motion-reduced .tour *,
+.motion-reduced .tour-note,
+.motion-reduced .tour-note i {
+  animation: none;
+}
+.motion-reduced .tour-note i {
+  display: none;
+}

@@ -71,6 +71,8 @@ import { ChangesPanel } from '@/components/changes-panel';
 import { readLabs } from '@/lib/labs';
 import { SourceRows, type SourceRowsTarget } from '@/components/source-rows';
 import { RefreshScript } from '@/components/refresh-script';
+import { SiteTour, TourNote } from '@/components/site-tour';
+import { rememberTour, shouldOfferTour, tourTable, type TourStepId } from '@/lib/tour';
 import { sourceRowsAvailable } from '@/lib/source-rows';
 import { CHANGE_WINDOWS, changedFields, changeKey, changesInWindow, describeChangeCount, type ChangeWindow } from '@/lib/model-changes';
 import {
@@ -338,6 +340,9 @@ export function ModelCatalog() {
   const [copiedLabel, setCopiedLabel] = useState('');
   useEffect(() => { if (!copiedLabel) return; const timer = setTimeout(() => setCopiedLabel(''), 1400); return () => clearTimeout(timer); }, [copiedLabel]);
   const [infoOpen, setInfoOpen] = useState(false);
+  // While the tour runs, the table that was open before it, to go back to afterwards.
+  const [tour, setTour] = useState<{ before: string } | null>(null);
+  const [tourNote, setTourNote] = useState(false);
   // The graph is motion-forward by default; users can still explicitly reduce
   // motion with the existing control.
   const [motionOverride, setMotionReduced] = useState<boolean | null>(false);
@@ -456,7 +461,9 @@ export function ModelCatalog() {
         setLoadingPhase('Opening graph');
         setLoadingProgress(100);
         window.setTimeout(() => {
-          if (!controller.signal.aborted) setLoading(false);
+          if (controller.signal.aborted) return;
+          setLoading(false);
+          if (shouldOfferTour()) setTour({ before: '' });
         }, 220);
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -1113,6 +1120,28 @@ export function ModelCatalog() {
     url.searchParams.delete('table');
     writeUrl(url, historyMode);
   };
+  // The tour looks at the bare graph, except for the steps that open an example table. It leaves the URL alone.
+  const startTour = () => {
+    setInfoOpen(false);
+    setTourNote(false);
+    setTour({ before: selectedIdRef.current });
+    if (selectedIdRef.current) clearSelection('none');
+  };
+  const showTourStep = (step: TourStepId) => {
+    const opens = step === 'relationships' || step === 'table';
+    const example = opens ? tourTable(activeModel.tables, activeModel.links) : '';
+    if (example && example === selectedIdRef.current) return;
+    if (example) selectTable(example, undefined, undefined, 'none');
+    else if (selectedIdRef.current) clearSelection('none');
+  };
+  const closeTour = (moved = false) => {
+    if (!tour) return;
+    if (tour.before && !moved) selectTable(tour.before, undefined, undefined, 'none');
+    else if (selectedIdRef.current && !moved) clearSelection('none');
+    setTour(null);
+    setTourNote(true);
+    rememberTour();
+  };
   // Back and Forward restore the model, table and view their history entry recorded.
   const restoreFromUrl = useEffectEvent(() => {
     const params = new URLSearchParams(location.search);
@@ -1420,13 +1449,17 @@ export function ModelCatalog() {
           title="Graph help"
           aria-label="Graph help"
           aria-expanded={infoOpen}
-          onClick={() => setInfoOpen((value) => !value)}
+          onClick={() => {
+            setTourNote(false);
+            setInfoOpen((value) => !value);
+          }}
         >
           <Info size={16} />
         </button>
       </div>
       {infoOpen && (
         <div className="graph-info">
+          <button type="button" className="tour-start" onClick={startTour}>Take the tour</button>
           <strong>Explore the model</strong>
           <span>Drag to rotate · Scroll or Ctrl +/− to zoom</span>
           <span>Hover a sphere to see its relationships; larger, darker spheres have more</span>
@@ -1905,6 +1938,8 @@ export function ModelCatalog() {
           onClose={() => setExpandedDaxDialog(false)}
         />
       )}
+      {tourNote && !lineageView && <TourNote onGone={() => setTourNote(false)} />}
+      {tour && <SiteTour onStep={showTourStep} onClose={closeTour} />}
       {toast && (
         <output className="toast">
           <Check size={14} />
