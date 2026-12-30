@@ -66,6 +66,10 @@ The command that processes a table, copied from the side panel to run in SSMS. O
 
 The window over the graph that shows the first 200 rows of the selected table's source, read from the warehouse, never from the cube. It stays open while its table is selected, and closing it (or moving to another table) stops its query. Clicking a column header sorts the loaded rows; right-clicking it copies the source column's name.
 
+### Tour
+
+The short introduction for new users: a welcome and six steps over the real page. It is offered once per browser, except on a link to a particular table or measure, and can be replayed with "Take the tour" in the graph help (bottom right).
+
 ### Used by
 
 The count beside a column of how many measures read it; clicking it opens them in Measure lineage.
